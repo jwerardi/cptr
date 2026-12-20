@@ -6,10 +6,12 @@ using System.Drawing.Imaging;
 using System.Windows.Forms;
 using System.IO;
 
-enum Mark { Pen, Highlight, Arrow, Box, Oval, Text, Blur, Pixelate, Crop }
+enum Mark { Pen, Highlight, Arrow, Box, Oval, Text, Blur, Pixelate, Crop, Sticker }
 
 sealed class Stroke {
  public Mark tool;
+ public Bitmap sticker;
+ public Size page;
  public Color color;
  public int width;
  public string text;
@@ -19,11 +21,20 @@ sealed class Stroke {
  public Rectangle Bounds {
   get{
    Point a=points[0],b=points[points.Count-1];
+   if(tool==Mark.Sticker)return StickerLibrary.Place(sticker.Size,page,a,b);
    return Rectangle.FromLTRB(Math.Min(a.X,b.X),Math.Min(a.Y,b.Y),Math.Max(a.X,b.X)+1,Math.Max(a.Y,b.Y)+1);
   }
  }
  public void Draw(Graphics g){
   var a=points[0];var b=points[points.Count-1];var r=Bounds;
+  if(tool==Mark.Sticker){
+   var state=g.Save();
+   g.InterpolationMode=InterpolationMode.HighQualityBicubic;
+   g.PixelOffsetMode=PixelOffsetMode.Half;
+   // A video preview and its export can draw the same sticker concurrently.
+   lock(sticker)g.DrawImage(sticker,r);
+   g.Restore(state);return;
+  }
   g.SmoothingMode=SmoothingMode.AntiAlias;
   bool high=tool==Mark.Highlight;
   using(var pen=new Pen(high?Color.FromArgb(94,color):color,high?width*6:width)){
@@ -112,7 +123,8 @@ sealed class Markup:Form {
  readonly string path;
  readonly Action<string,Bitmap> saved;
  readonly Panel tools=new Panel();
- readonly Button[] modes=new Button[9];
+ readonly Button[] modes=new Button[10];
+ readonly StickerLibrary stickers=new StickerLibrary();
  Color ink{get{return Theme.Current.Surface;}}
  Color mint{get{return Theme.Current.Accent;}}
  Button doneButton;
@@ -144,11 +156,26 @@ sealed class Markup:Form {
   MinimumSize=new Size((int)(818*dpi),(int)(410*dpi));
   ClientSize=new Size(Math.Min(area.Width-36,Math.Max((int)(960*dpi),doc.image.Width+48)),Math.Min(area.Height-80,Math.Max((int)(580*dpi),doc.image.Height+190)));
   tools.BackColor=ink;tools.Size=new Size(794,92);Controls.Add(tools);
-  var names=new[]{"Pen","Highlight","Arrow","Box","Oval","Text","Blur","Pixelate","Crop"};
-  for(int i=0;i<9;i++){
-   int j=i;modes[i]=AddButton(names[i],9+i*86+(i==1?-12:0),8,i==0?72:i==1?96:84,35,()=>SelectMode((Mark)j));
+  var names=new[]{"Pen","Highlight","Arrow","Box","Oval","Text","Blur","Pixelate","Crop","Stickers"};
+  int[] widths={64,96,79,67,69,66,66,86,70,94};
+  int left=9;
+  for(int i=0;i<names.Length;i++){
+   int j=i;modes[i]=AddButton(names[i],left,8,widths[i],35,()=>{
+    if(j!=(int)Mark.Sticker||stickers.Pick(this))SelectMode((Mark)j);
+   });
+   left+=widths[i]+2;
    tips.SetToolTip(modes[i],names[i]+"  ·  "+(i+1));
   }
+  tips.SetToolTip(modes[9],"Stickers   ·   S");
+  StickerLibrary.Drops(this,(files,at)=>{
+   CommitText();
+   if(draft!=null||!stickers.Import(this,files))return;
+   SelectMode(Mark.Sticker);
+   if(canvas.Contains(at)){
+    var s=new Stroke{tool=Mark.Sticker,sticker=stickers.Current,page=doc.image.Size};
+    s.points.Add(Map(at));doc.Add(s);RefreshBar();
+   }
+  });
   picker=AddButton("Color…",9,49,83,35,PickColor,false);
   picker.Paint+=Icons.Paint;
   var palette=new[]{color,Color.FromArgb(255,212,53),Color.FromArgb(106,239,205),Color.FromArgb(85,163,255),Color.FromArgb(197,139,255),Color.White,Color.Black};
@@ -246,7 +273,7 @@ sealed class Markup:Form {
   picker.BackColor=color;picker.ForeColor=Dark(color)?Color.White:Color.Black;
   picker.FlatAppearance.BorderColor=Color.SlateGray;
   tips.SetToolTip(picker,"Choose color   #"+(color.ToArgb()&0xffffff).ToString("X6"));
-  thickness.Enabled=mode!=Mark.Crop;
+  thickness.Enabled=mode!=Mark.Crop&&mode!=Mark.Sticker;
   thickness.Text=(typing?textSize:width)+" px  ▾";
   tips.SetToolTip(thickness,typing?"Font size":mode==Mark.Blur||mode==Mark.Pixelate?"Effect strength":"Stroke width");
   if(entry!=null)PositionEntry();
@@ -274,7 +301,7 @@ sealed class Markup:Form {
   if(draft!=null&&entry==null){
    var state=g.Save();g.SetClip(canvas);g.TranslateTransform(canvas.X,canvas.Y);g.ScaleTransform(scale,scale);draft.Draw(g);g.Restore(state);
   }
-  string hint=mode==Mark.Text?"Click to type   ·   Enter places text":mode==Mark.Crop?"Drag to crop   ·   Release to apply":"Drag to draw   ·   1–9 tools";
+  string hint=mode==Mark.Sticker?"Click to place   ·   Drag from center to size":mode==Mark.Text?"Click to type   ·   Enter places text":mode==Mark.Crop?"Drag to crop   ·   Release to apply":"Drag to draw   ·   1–9 tools";
   if(Theme.Current.Retro||Theme.Current.XP){
    var footer=new Rectangle(0,ClientSize.Height-32,ClientSize.Width,32);
    using(var brush=new SolidBrush(ink))g.FillRectangle(brush,footer);
@@ -289,6 +316,7 @@ sealed class Markup:Form {
   if(e.Button!=MouseButtons.Left||!canvas.Contains(e.Location)||draft!=null&&entry==null)return;
   CommitText();
   draft=new Stroke{tool=mode,color=color,width=width};draft.points.Add(Map(e.Location));
+  if(mode==Mark.Sticker){draft.sticker=stickers.Current;draft.page=doc.image.Size;}
   if(mode==Mark.Text){
    entry=new TextBox{BackColor=ink,ForeColor=color==Color.Black?Color.White:color,BorderStyle=BorderStyle.FixedSingle};
    Controls.Add(entry);PositionEntry();entry.Focus();return;
@@ -323,7 +351,7 @@ sealed class Markup:Form {
   if(draft==null||entry!=null||e.Button!=MouseButtons.Left)return;
   OnMouseMove(e);var s=draft;draft=null;Capture=false;
   var r=s.Bounds;
-  if(mode==Mark.Pen||mode==Mark.Highlight||mode==Mark.Arrow&&s.points.Count>1||r.Width>1&&r.Height>1)doc.Add(s);
+  if(mode==Mark.Sticker||mode==Mark.Pen||mode==Mark.Highlight||mode==Mark.Arrow&&s.points.Count>1||r.Width>1&&r.Height>1)doc.Add(s);
   Fit();RefreshBar();
  }
  protected override void OnMouseCaptureChanged(EventArgs e){
@@ -342,6 +370,7 @@ sealed class Markup:Form {
   if(key==Keys.Enter){if(entry!=null)CommitText();else if(draft==null)Finish();return true;}
   if(entry==null&&draft==null){
    if(key==(Keys.Control|Keys.Z)){History(false);return true;}
+   if(key==Keys.S){modes[9].PerformClick();return true;}
    if(key==(Keys.Control|Keys.Y)||key==(Keys.Control|Keys.Shift|Keys.Z)){History(true);return true;}
    if(key>=Keys.D1&&key<=Keys.D9){SelectMode((Mark)(key-Keys.D1));return true;}
   }
@@ -356,5 +385,5 @@ sealed class Markup:Form {
    e.Cancel=MessageBox.Show(this,"Discard your edits? The original screenshot will stay saved.","cptr",MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes;
   base.OnFormClosing(e);
  }
- protected override void Dispose(bool disposing){if(disposing){choices.Dispose();tips.Dispose();if(entryFont!=null)entryFont.Dispose();if(doc!=null)doc.Dispose();}base.Dispose(disposing);}
+ protected override void Dispose(bool disposing){if(disposing){stickers.Dispose();choices.Dispose();tips.Dispose();if(entryFont!=null)entryFont.Dispose();if(doc!=null)doc.Dispose();}base.Dispose(disposing);}
 }

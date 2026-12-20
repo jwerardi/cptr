@@ -16,6 +16,8 @@ static class Icons {
   using(var p=new Pen(color,1.85f){StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round})
   using(var b=new SolidBrush(color)){
    switch(key){
+    case "Import…":Line(g,p,10,3,10,17);Line(g,p,3,10,17,10);break;
+    case "Stickers":g.DrawEllipse(p,2,2,16,16);g.FillEllipse(b,6,6,2.5f,3);g.FillEllipse(b,11.5f,6,2.5f,3);g.DrawArc(p,6,7,8,7,20,140);break;
     case "Pen":case "Edit last screenshot":
      Line(g,p,2,18,3,13,14,2,18,6,7,17,2,18);Line(g,p,11,5,15,9);break;
     case "Highlight":

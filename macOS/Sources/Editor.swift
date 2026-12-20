@@ -11,8 +11,18 @@ private struct Mark: Identifiable {
     let text: String
     var start: Double
     var end: Double
+    var sticker: NSImage?
+    var page: CGSize = .zero
+    var stickerRect: CGRect? {
+        guard let sticker, let first = points.first, let last = points.last else { return nil }
+        return Stickers.placement(sticker.size, page, first, last)
+    }
 
     func draw() {
+        if let sticker, let rect = stickerRect {
+            sticker.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            return
+        }
         guard let first = points.first, let last = points.last else { return }
         let box = CGRect(x: first.x, y: first.y, width: last.x-first.x, height: last.y-first.y).standardized
         let path = NSBezierPath()
@@ -49,7 +59,9 @@ private struct Mark: Identifiable {
     func layer(in pixels: CGSize) throws -> CIImage {
         guard let first = points.first else { throw CocoaError(.fileWriteUnknown) }
         var area = CGRect(origin: first, size: CGSize(width: 1, height: 1))
-        if tool == "Text" {
+        if let rect = stickerRect {
+            area = rect
+        } else if tool == "Text" {
             area.size = (text as NSString).size(withAttributes: [.font: NSFont.boldSystemFont(ofSize: width * 5 + 12)])
         } else {
             for point in points { area = area.union(CGRect(origin: point, size: CGSize(width: 1, height: 1))) }
@@ -110,6 +122,8 @@ struct Editor: View {
     @State private var undone = [Mark]()
     @State private var draft: Mark?
     @State private var tool = 0
+    @State private var pickerOpen = false
+    @State private var sticker: NSImage?
     @State private var color = Color.red
     @State private var width = 6.0
     @State private var text = "Text"
@@ -140,15 +154,24 @@ struct Editor: View {
         VStack(spacing: 12) {
             HStack {
                 ForEach(tools.indices, id: \.self) { index in
-                    Button { tool = index } label: { Label(tools[index], systemImage: icons[index]) }
-                        .foregroundStyle(tool == index ? Color.accentColor : Color.primary)
+                    Button { sticker = nil; tool = index } label: { Label(tools[index], systemImage: icons[index]) }
+                        .foregroundStyle(sticker == nil && tool == index ? Color.accentColor : Color.primary)
                 }
-                ColorPicker("Color", selection: $color, supportsOpacity: false).labelsHidden()
+                Button("Stickers", systemImage: "face.smiling") { player?.pause(); pickerOpen = true }
+                    .foregroundStyle(sticker != nil ? Color.accentColor : Color.primary)
+                    .popover(isPresented: $pickerOpen) {
+                        StickerPicker { image in
+                            sticker = image
+                            pickerOpen = false
+                            notice = "Click to place or drag from the center to size."
+                        }
+                    }
+                ColorPicker("Color", selection: $color, supportsOpacity: false).labelsHidden().disabled(sticker != nil)
                 Picker("Width", selection: $width) {
                     ForEach([2,4,6,8,12,16,24], id: \.self) { n in Text("\(n) px").tag(Double(n)) }
-                }.labelsHidden().frame(width: 82)
+                }.labelsHidden().frame(width: 82).disabled(sticker != nil)
             }
-            if tool == 5 { TextField("Annotation", text: $text) }
+            if sticker == nil && tool == 5 { TextField("Annotation", text: $text) }
             GeometryReader { geo in
                 let scale = max(0.001, min(geo.size.width / pixels.width, geo.size.height / pixels.height))
                 ZStack {
@@ -158,6 +181,24 @@ struct Editor: View {
                         .contentShape(Rectangle())
                         .gesture(stroke(scale))
                 }.frame(width: pixels.width * scale, height: pixels.height * scale)
+                    .dropDestination(for: URL.self) { urls, point in
+                        player?.pause()
+                        do {
+                            let image = try Stickers.store(urls)
+                            sticker = image
+                            let location = CGPoint(x: point.x/scale, y: point.y/scale)
+                            let mark = Mark(points: [location], tool: "Sticker", color: .clear, width: 0, text: "",
+                                            start: min(time, max(0,duration-0.1)), end: duration, sticker: image, page: pixels)
+                            marks.append(mark)
+                            selected = mark.id
+                            undone.removeAll()
+                            notice = "Added to My stickers."
+                            return true
+                        } catch {
+                            notice = "Couldn’t import that picture."
+                            return false
+                        }
+                    }
                     .clipped().frame(maxWidth: .infinity, maxHeight: .infinity)
             }.background(Color.black)
             if let player { timing(player) }
@@ -173,7 +214,7 @@ struct Editor: View {
                 Button("Save a copy", systemImage: "square.and.arrow.down") { save() }
                     .buttonStyle(.borderedProminent).disabled(busy)
             }
-        }.padding().frame(minWidth: 830, minHeight: 480)
+        }.padding().frame(minWidth: 950, minHeight: 480)
         .onAppear {
             if let player, observer == nil {
                 observer = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1,timescale: 30), queue: .main) { value in
@@ -191,8 +232,8 @@ struct Editor: View {
             let pt = CGPoint(x: drag.location.x / scale, y: drag.location.y / scale)
             if draft == nil {
                 player?.pause()
-                draft = Mark(points: [pt], tool: tools[tool], color: NSColor(color), width: width, text: text,
-                             start: min(time, max(0,duration-0.1)), end: duration)
+                draft = Mark(points: [pt], tool: sticker == nil ? tools[tool] : "Sticker", color: NSColor(color), width: width, text: text,
+                             start: min(time, max(0,duration-0.1)), end: duration, sticker: sticker, page: pixels)
             } else { draft?.points.append(pt) }
         }.onEnded { _ in
             if let draft { marks.append(draft); selected = draft.id; undone.removeAll() }

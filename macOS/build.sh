@@ -11,6 +11,7 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 plutil -lint Info.plist
 cp ../LICENSE "$app/Contents/Resources/LICENSE"
 cp cptr.icns "$app/Contents/Resources/"
+cp -R ../Stickers "$app/Contents/Resources/"
 cp Info.plist "$app/Contents/Info.plist"
 plutil -replace CFBundleShortVersionString -string "$version" "$app/Contents/Info.plist"
 plutil -replace CFBundleVersion -string "$version" "$app/Contents/Info.plist"

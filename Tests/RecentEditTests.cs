@@ -5,6 +5,7 @@ using System.Linq;
 class RecentEditTests {
  static void Check(bool ok,string message){if(!ok)throw new Exception(message);}
  static void Main(){
+  StickerTests.Run();
   var gesture=new RecentEdit();
   int photos=0,movies=0;
   Check(!gesture.Press(true,0),"before first capture");

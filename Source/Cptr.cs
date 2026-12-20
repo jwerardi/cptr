@@ -292,6 +292,7 @@ class Cptr : Form {
   };
   window.DragDrop+=(s,e)=>{
    var files=e.Data.GetData(DataFormats.FileDrop) as string[];
+   if(window is VideoEditor&&files!=null&&files.Any(StickerLibrary.IsPicture))return;
    if(files!=null&&files.Length>0&&File.Exists(files[0]))BeginInvoke((Action)(()=>OpenVideo(files[0])));
   };
  }

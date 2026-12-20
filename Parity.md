@@ -24,6 +24,10 @@ The default is Shift+Alt+E twice on Windows and Shift+Option+E twice on Mac. The
 
 The Windows x64 EXE and Mac universal ZIP share VERSION and the same draft release workflow. Windows offers WinGet setup when video tools are missing. Mac uses system frameworks. Test first-use install prompts, both downloads and publisher signatures before a public release. macOS build verification is pending.
 
+## Stickers
+
+Both editors share the same 20 reactions and 10 phrases across platforms. Both implementations support picture import, drag and drop, reusable local stickers, aspect-preserving placement and timed video marks. Windows tests cover embedded assets, sizing, simulated file drops, undo and redo, transparency and video frames before, during and after a cue. Mac compilation and on-device tests remain pending.
+
 ## Verification for each change
 
 1. Describe the shared behavior and any intentional OS differences. Apple's screenshot shortcut takeover is Mac-specific.

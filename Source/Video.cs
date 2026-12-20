@@ -154,6 +154,8 @@ sealed class VideoEditor:Form {
   Invalidate(true);
  }
  readonly List<Button> modes=new List<Button>();
+ readonly StickerLibrary stickers=new StickerLibrary();
+ const int StickerMode=8; // Video has no Crop button.
  Button play,export,size,back,forward,delete,swatch;
  readonly List<Button> controls=new List<Button>();
  int width=4,selected=-1,firstRow,drag=-1;
@@ -231,10 +233,24 @@ sealed class VideoEditor:Form {
   Size=new Size(Math.Min(area.Width,U(1240)),Math.Min(area.Height,U(840)));
   Location=new Point(area.Left+(area.Width-Width)/2,area.Top+(area.Height-Height)/2);
   Font=new Font("Segoe UI",Math.Max(10,U(13)),FontStyle.Regular,GraphicsUnit.Pixel);
+  int left=12;
+  int[] widths={58,87,70,60,63,61,60,76,85};
   for(int i=0;i<8;i++){
    int index=i;
-   modes.Add(Btn(((Mark)i).ToString(),12+i*80+(i==1?-13:0),12,i==0?64:i==1?90:77,()=>Choose(index)));
+   modes.Add(Btn(((Mark)i).ToString(),left,12,widths[i],()=>Choose(index)));
+   left+=widths[i]+3;
   }
+  modes.Add(Btn("Stickers",left,12,widths[8],()=>{if(stickers.Pick(this))Choose(StickerMode);}));
+  StickerLibrary.Drops(this,(files,at)=>{
+   if(busy)return;
+   Stop();CommitText();
+   if(draft!=null||!stickers.Import(this,files))return;
+   Choose(StickerMode);
+   if(view.Contains(at)&&frame!=null){
+    draft=new Stroke{tool=Mark.Sticker,sticker=stickers.Current,page=new Size(movie.w,movie.h)};
+    draft.points.Add(Map(at));Add();
+   }
+  });
   swatch=Btn("",660,12,36,()=>{
    using(var d=new ColorDialog{Color=color,FullOpen=true})if(d.ShowDialog(this)==DialogResult.OK)color=d.Color;
    swatch.BackColor=color;
@@ -286,6 +302,7 @@ sealed class VideoEditor:Form {
  }
  void Choose(int i){
   mode=i;
+  size.Enabled=swatch.Enabled=mode!=StickerMode;
   for(int j=0;j<modes.Count;j++)Theme.Current.StyleButton(modes[j],i==j);
   if(mode==1)color=Color.Gold;swatch.BackColor=color;Invalidate();
  }
@@ -295,6 +312,7 @@ sealed class VideoEditor:Form {
  }
  void Remove(){if(selected<0)return;SaveState();cut.cues.RemoveRange(Low,High-Low+1);SelectRow(-1,false);}
  void RefreshUi(){
+  size.Enabled=swatch.Enabled=mode!=StickerMode;
   SyncRows();match.Enabled=High>Low;
   back.Enabled=undo.Count>0;forward.Enabled=redo.Count>0;delete.Enabled=selected>=0;Invalidate();
  }
@@ -409,6 +427,7 @@ sealed class VideoEditor:Form {
   string hint="Ctrl + wheel to zoom   ·   Shift + wheel to scroll in time   ·   Drag the divider to show more tracks   ·   Space plays";
   if(selected>=0)hint="Shift-click to select a range   ·   Ctrl+A selects all   ·   "+Clock(cut.cues[selected].start)+" – "+Clock(cut.cues[selected].end);
   if(High>Low)hint=(High-Low+1)+" selected   ·   Tracks "+(Low+1)+"–"+(High+1)+"   ·   Longest "+Clock(Longest(cut))+"   ·   Drag edges for equal lengths   ·   Esc clears";
+  if(mode==StickerMode&&High<=Low)hint="Stickers   ·   Click to place   ·   Drag from center to size   ·   S to choose another";
   LabelAt(g,status==""?hint:status,U(14),ClientSize.Height-U(27),ClientSize.Width-U(28),status==""?Theme.Current.Muted:mint);
  }
  Point Map(Point p){return new Point((int)Limit((p.X-view.X)*(double)movie.w/view.Width,0,movie.w-1),(int)Limit((p.Y-view.Y)*(double)movie.h/view.Height,0,movie.h-1));}
@@ -474,6 +493,7 @@ sealed class VideoEditor:Form {
   if(!view.Contains(e.Location)||frame==null)return;
   Stop();
   draft=new Stroke{tool=(Mark)mode,width=width,color=color};draft.points.Add(Map(e.Location));
+  if(mode==StickerMode){draft.tool=Mark.Sticker;draft.sticker=stickers.Current;draft.page=new Size(movie.w,movie.h);}
   if(mode==(int)Mark.Text){
    text=new TextBox{Location=new Point(Math.Min(e.X,ClientSize.Width-U(215)),e.Y),Width=U(200),Font=Font};
    Controls.Add(text);text.Focus();
@@ -529,7 +549,7 @@ sealed class VideoEditor:Form {
   if(drag>0&&drag<4&&!moved)SelectRow(dragRow,false);
   if(draft!=null&&text==null){
    OnMouseMove(e);var r=draft.Bounds;
-   if(mode<=1||mode==2&&draft.points.Count>1||r.Width>1&&r.Height>1)Add();else draft=null;
+   if(mode==StickerMode||mode<=1||mode==2&&draft.points.Count>1||r.Width>1&&r.Height>1)Add();else draft=null;
   }
   drag=-1;Capture=false;RefreshUi();
  }
@@ -561,6 +581,7 @@ sealed class VideoEditor:Form {
   if(key==(Keys.Control|Keys.Z)){History(undo,redo);return true;}
   if(key==(Keys.Control|Keys.Y)){History(redo,undo);return true;}
   if(key==(Keys.Control|Keys.S)){Stop();Export();return true;}
+  if(key==Keys.S){modes[StickerMode].PerformClick();return true;}
   if(key>=Keys.D1&&key<=Keys.D8){Choose(key-Keys.D1);return true;}
   return base.ProcessCmdKey(ref msg,key);
  }
@@ -576,6 +597,6 @@ sealed class VideoEditor:Form {
  }
  protected override void OnFormClosing(FormClosingEventArgs e){
   if(e.CloseReason==CloseReason.UserClosing&&(busy||((dirty||text!=null)&&MessageBox.Show(this,"Close without exporting your latest edits?","cptr",MessageBoxButtons.YesNo)!=DialogResult.Yes))){e.Cancel=true;return;}
-  closing=true;Stop();seek.Dispose();if(frame!=null){frame.Dispose();frame=null;}base.OnFormClosing(e);
+  closing=true;Stop();seek.Dispose();stickers.Dispose();if(frame!=null){frame.Dispose();frame=null;}base.OnFormClosing(e);
  }
 }

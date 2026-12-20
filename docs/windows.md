@@ -27,6 +27,12 @@ Use 1 through 9 for Pen, Highlight, Arrow, Box, Oval, Text, Blur, Pixelate and C
 
 Press Enter or Done to save a separate PNG with " - edited" in its name. cptr updates the clipboard if copying edited files is enabled. The original file stays intact, and its previous clipboard entry may remain in Windows clipboard history. Blur and pixelation are visual effects. Crop out sensitive information before sharing.
 
+## Stickers
+
+Click **Stickers** or press **S** in either editor. Pick a [reaction or phrase](stickers.png), then click to stamp it. Drag outward from the center to set its size. Click again to reuse it. In video, drag the sticker's timeline edges to set when it appears.
+
+**Import** adds one or more pictures to **My stickers** and selects the first. Dropping a picture onto the canvas also places it immediately. PNG, JPEG, GIF, BMP and TIFF work. Transparent backgrounds stay transparent. Animated images use one frame. The library stores local PNG copies up to 1024 pixels on the long edge. To remove one, delete its copy from `%LOCALAPPDATA%\cptr\Stickers` and reopen the picker.
+
 ## Record an editor
 
 Leave the editor open, press Shift+Alt+5 and drag around the area to record. The capture bar and full-display recording also work while editing. Stop, then double-tap P to open the clip alongside the original editor. cptr keeps one window per file. Unsaved edits stay in their respective windows until closed.
