@@ -1,0 +1,57 @@
+﻿# cptr for macOS · developer preview
+
+This is a Swift source package for macOS 15 or later. It has been syntax checked on Windows. It has yet to be compiled, signed or run on a Mac.
+
+## Build and run
+
+Use Xcode 16 or later or the corresponding Command Line Tools with the macOS 15 SDK or newer. From the repository root, run
+
+```sh
+bash scripts/build.sh
+open "$(cat macOS/build/latest.txt)"
+```
+
+The script builds a universal app for Apple silicon and Intel. The default build is ad hoc signed for local testing. See [release signing](../docs/releasing.md#signing) for Developer ID and notarization. For login startup, move the app to Applications before first launch and enable Start at login in Settings. Rebuilding or moving an ad hoc app may require granting permissions again.
+
+## First launch
+
+Use the viewfinder menu bar icon to open Settings. Click Check access. In System Settings → Privacy & Security allow Screen & System Audio Recording for capture and Accessibility for global shortcuts. Quit and reopen cptr. If macOS requests Input Monitoring for the event tap, review that request as well. The menu remains available without global shortcuts. Until the shortcut filter connects and screen access is granted, Apple's shortcuts stay available.
+
+The shortcut filter runs in this process. It checks key codes and modifier flags locally and does not log keystrokes or transmit them. Only the requested shortcut label and key combination are saved when assigning a binding. cptr never edits Apple shortcut preferences, disables a service or kills Screenshot. Manual launch, custom Apple bindings and unrelated shortcuts remain available. Secure input or system-reserved shortcuts may prevent interception. The redirection switch takes effect immediately. Quitting or terminating cptr removes the filter.
+
+| Shortcut | Action |
+| --- | --- |
+| ⇧⌘3 | Capture display beneath pointer |
+| ⇧⌘4 | Drag to capture a region or stop recording |
+| ⇧⌘5 | Open four-mode capture bar |
+| ⌃⇧⌘3 or ⌃⇧⌘4 | Also force a clipboard copy, even if automatic copy is off |
+| Hold ⇧⌥ for 3 seconds | Capture bar |
+| ⇧⌥4 | Region screenshot or stop |
+| ⇧⌥5 | Region recording |
+| ⇧⌥S | Stop |
+| Esc | Cancel selection |
+| Hold ⇧⌥ and tap E twice | Edit the latest capture within one minute of saving |
+| P twice after saving | Open the last capture in Markup within five seconds |
+
+The Option bindings and duration can be changed. For 60 seconds after saving a screenshot or recording, hold Shift+Option and tap E twice within 600 ms. Typing or switching apps before the pair is fine. The last capture opens in its editor, or the existing window returns to the front. Edited exports do not replace the target. Customize or clear Edit last (double-tap) in Settings. An existing conflicting binding keeps priority on upgrade. To open Markup, press plain P twice within 600 ms during the first five seconds after capture. A single P during that interval is consumed. Another key cancels the gesture. Edit last capture is also in the menu. Saved originals stay in ~/Documents/cptr unless changed. The clipboard receives an image or an MP4 file reference. Screen recordings are silent H.264 at up to 30 fps, limited to 3840 pixels on the longest side.
+
+Settings has separate switches for copying captures and copying edited images and videos. New installations enable both. Existing installations inherit the old copy preference for both switches. Allow notifications when prompted, then click a save notification to reveal its file in Finder. Saving and copying work even when notifications are disabled.
+
+## Markup
+
+Draw with Pen, Highlight, Arrow, Box, Oval or Text. Use Undo and Redo or change color and width. In a recording, seek to the desired time, draw, then select an annotation and use Set in and Set out to adjust its visibility. Save a copy exports PNG or MP4. Wait for export to finish before quitting. The app uses native Mac styling. Windows themes, crop, blur, pixelation, font selection, multitrack group editing and clip trimming are not included. Selection is live until capture. Drag outside the current selection to redraw it.
+
+## On-device release checks
+
+1. Before opening cptr, verify ⇧⌘5 opens Screenshot and press Esc. Launch cptr without permissions and repeat. Grant access and restart. Verify the status reads Global shortcuts active.
+2. Confirm ⇧⌘3, ⇧⌘4 and ⇧⌘5 each trigger a single cptr action without Apple's thumbnail or toolbar. Toggle redirection off and repeat. Quit and repeat. Confirm the original system behavior returns without changing Keyboard settings.
+3. Test all four modes on Retina and external displays. Confirm the saved image matches the selected area. Paste the image into Preview and paste a video into Finder. Check a custom folder and relaunch.
+4. Record an open editor. Stop separately with the floating control, capture-region shortcut, and menu bar. Play each file and check that the editor appears and the Stop bar is excluded. Quit during a recording and verify finalization.
+5. Test double P, annotation placement at opposite corners, timed video marks and export. Check originals remain intact. Revoke capture access and confirm Apple's shortcuts still work.
+
+
+
+6. Save an edited image and video with capture copying off and export copying on. Paste each result, then reverse the switches and verify exports leave the clipboard unchanged. Click both notifications and verify Finder selects the corresponding files.
+
+
+7. Save a screenshot, type unrelated text, wait 30 seconds and test ⇧⌥E twice. Repeat with a recording and verify the video editor appears. Hold E to check repeat suppression and test again after 61 seconds to verify expiry.

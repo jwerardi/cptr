@@ -1,0 +1,54 @@
+﻿using System;
+using System.IO;
+using System.Linq;
+
+class RecentEditTests {
+ static void Check(bool ok,string message){if(!ok)throw new Exception(message);}
+ static void Main(){
+  var gesture=new RecentEdit();
+  int photos=0,movies=0;
+  Check(!gesture.Press(true,0),"before first capture");
+  gesture.Saved(100,()=>photos++);
+  Check(!gesture.Press(false,6000),"unrelated typing");
+  Check(gesture.Press(true,30000)&&gesture.Press(true,30601)&&photos==0,"slow pair");
+  Check(gesture.Press(true,31000)&&photos==1,"retry");
+  gesture.Press(true,32000);
+  gesture.Press(false,32100);
+  gesture.Press(true,32200);
+  Check(photos==1,"intervening key");
+  gesture.Saved(32300,()=>movies++);
+  gesture.Press(true,32400);
+  Check(movies==0,"pair spans two captures");
+  gesture.Press(true,32500);
+  Check(movies==1&&photos==1,"newest capture");
+  Check(gesture.Press(true,91700)&&gesture.Press(true,92300)&&movies==2,"last 600 ms");
+  Check(!gesture.Press(true,92301),"after expiry");
+  var plain=new PaintGesture(0,()=>photos++);
+  plain.Saved();
+  Check(plain.Press(true,200)&&plain.Press(true,400)&&photos==2,"plain P");
+  Prefs.FileName=Path.GetTempFileName();
+  try{
+   var p=new Prefs{CopyEdits=false,Appearance="Classic 95"};
+   p.Save();
+   var legacy=File.ReadAllLines(Prefs.FileName).Take(11).ToArray();
+   File.WriteAllLines(Prefs.FileName,legacy);
+   p=Prefs.Load();
+   Check(p.Parse()[6]==(69<<8|5)&&!p.CopyEdits&&p.Appearance=="Classic 95","migration");
+   File.WriteAllLines(Prefs.FileName,legacy.Concat(new[]{"Shift+Alt+P"}));
+   Check(Prefs.Load().Parse()[6]==(69<<8|5),"previous default");
+   p.KeysText[6]="Shift+Alt+P";p.Save();
+   Check(Prefs.Load().Parse()[6]==(80<<8|5),"explicit P binding");
+   p.KeysText[6]="Ctrl+Alt+E";p.Save();
+   Check(Prefs.Load().Parse()[6]==(69<<8|3),"custom binding");
+   p.KeysText[6]="";p.Save();
+   Check(Prefs.Load().Parse()[6]==0,"disabled");
+   legacy[3]="Alt+Shift+E";
+   File.WriteAllLines(Prefs.FileName,legacy);
+   p=Prefs.Load();
+   Check(p.Parse()[6]==0&&p.KeysText[1]==legacy[3],"existing shortcut conflict");
+   File.WriteAllLines(Prefs.FileName,legacy.Concat(new[]{"Shift+Alt+P"}));
+   Check(Prefs.Load().Parse()[6]==(80<<8|5),"keep old default on conflict");
+  }finally{File.Delete(Prefs.FileName);}
+  Console.WriteLine("Recent edit gesture and shortcut settings passed");
+ }
+}

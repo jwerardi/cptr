@@ -1,0 +1,360 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Windows.Forms;
+using System.IO;
+
+enum Mark { Pen, Highlight, Arrow, Box, Oval, Text, Blur, Pixelate, Crop }
+
+sealed class Stroke {
+ public Mark tool;
+ public Color color;
+ public int width;
+ public string text;
+ public string family="Segoe UI";
+ public int textSize;
+ public readonly List<Point> points=new List<Point>();
+ public Rectangle Bounds {
+  get{
+   Point a=points[0],b=points[points.Count-1];
+   return Rectangle.FromLTRB(Math.Min(a.X,b.X),Math.Min(a.Y,b.Y),Math.Max(a.X,b.X)+1,Math.Max(a.Y,b.Y)+1);
+  }
+ }
+ public void Draw(Graphics g){
+  var a=points[0];var b=points[points.Count-1];var r=Bounds;
+  g.SmoothingMode=SmoothingMode.AntiAlias;
+  bool high=tool==Mark.Highlight;
+  using(var pen=new Pen(high?Color.FromArgb(94,color):color,high?width*6:width)){
+   pen.LineJoin=LineJoin.Round;pen.StartCap=pen.EndCap=LineCap.Round;
+   switch(tool){
+    case Mark.Pen: case Mark.Highlight:
+     if(points.Count>1)g.DrawLines(pen,points.ToArray());
+     else using(var brush=new SolidBrush(pen.Color))g.FillEllipse(brush,a.X-pen.Width/2,a.Y-pen.Width/2,pen.Width,pen.Width);
+     break;
+    case Mark.Arrow:
+     using(var cap=new AdjustableArrowCap(4,5)){pen.CustomEndCap=cap;g.DrawLine(pen,a,b);}break;
+    case Mark.Box:g.DrawRectangle(pen,r.X,r.Y,r.Width-1,r.Height-1);break;
+    case Mark.Oval:g.DrawEllipse(pen,r);break;
+    case Mark.Text:
+     using(var font=new Font(family,textSize>0?textSize:14+width*3,FontStyle.Bold,GraphicsUnit.Pixel))
+     using(var brush=new SolidBrush(color))g.DrawString(text,font,brush,a,StringFormat.GenericTypographic);
+     break;
+    default:
+     using(var tint=new SolidBrush(Color.FromArgb(55,95,240,209)))g.FillRectangle(tint,r);
+     using(var outline=new Pen(Color.Black,2))g.DrawRectangle(outline,r);
+     using(var line=new Pen(Color.White,2)){line.DashStyle=DashStyle.Dash;g.DrawRectangle(line,r);}
+     break;
+   }
+  }
+ }
+ public void Apply(ref Bitmap image){
+  var r=Bounds;
+  if(tool==Mark.Crop){
+   var next=image.Clone(r,PixelFormat.Format32bppArgb);image.Dispose();image=next;return;
+  }
+  if(tool==Mark.Pixelate||tool==Mark.Blur){
+   bool blur=tool==Mark.Blur;
+   int block=Math.Max(4,width*(blur?2:4));
+   using(var cut=image.Clone(r,PixelFormat.Format32bppArgb))
+   using(var small=new Bitmap(Math.Max(1,r.Width/block),Math.Max(1,r.Height/block)))
+   using(var attr=new ImageAttributes()){
+    attr.SetWrapMode(WrapMode.TileFlipXY);
+    using(var g=Graphics.FromImage(small)){
+     g.InterpolationMode=InterpolationMode.HighQualityBicubic;
+     g.DrawImage(cut,new Rectangle(Point.Empty,small.Size),0,0,cut.Width,cut.Height,GraphicsUnit.Pixel,attr);
+    }
+    using(var g=Graphics.FromImage(image)){
+     g.InterpolationMode=blur?InterpolationMode.HighQualityBilinear:InterpolationMode.NearestNeighbor;
+     g.PixelOffsetMode=PixelOffsetMode.Half;
+     g.DrawImage(small,r,0,0,small.Width,small.Height,GraphicsUnit.Pixel,attr);
+    }
+   }
+  }else using(var g=Graphics.FromImage(image))Draw(g);
+ }
+}
+
+sealed class CanvasHistory:IDisposable {
+ readonly Bitmap source;
+ public Bitmap image;
+ readonly List<Stroke> edits=new List<Stroke>();
+ int index;
+ public bool CanUndo{get{return index>0;}}
+ public bool CanRedo{get{return index<edits.Count;}}
+ public CanvasHistory(string path){
+  using(var file=new Bitmap(path))source=new Bitmap(file);
+  image=new Bitmap(source);
+ }
+ public void Add(Stroke s){
+  s.Apply(ref image);edits.RemoveRange(index,edits.Count-index);edits.Add(s);index++;
+ }
+ public void Undo(){
+  if(!CanUndo)return;
+  image.Dispose();image=new Bitmap(source);index--;
+  for(int i=0;i<index;i++)edits[i].Apply(ref image);
+ }
+ public void Redo(){if(CanRedo)edits[index++].Apply(ref image);}
+ public string Save(string original){
+  string stem=Path.Combine(Path.GetDirectoryName(original),Path.GetFileNameWithoutExtension(original)+" - edited");
+  for(int i=1;;i++){
+   string path=stem+(i==1?"":" "+i)+".png";
+   if(File.Exists(path))continue;
+   using(var stream=new FileStream(path,FileMode.CreateNew,FileAccess.Write))image.Save(stream,ImageFormat.Png);
+   return path;
+  }
+ }
+ public void Dispose(){image.Dispose();source.Dispose();}
+}
+
+sealed class Markup:Form {
+ readonly CanvasHistory doc;
+ readonly string path;
+ readonly Action<string,Bitmap> saved;
+ readonly Panel tools=new Panel();
+ readonly Button[] modes=new Button[9];
+ Color ink{get{return Theme.Current.Surface;}}
+ Color mint{get{return Theme.Current.Accent;}}
+ Button doneButton;
+ readonly ToolTip tips=new ToolTip();
+ Button undo,redo,thickness,picker,fontChoice;
+ string family="Segoe UI";
+ int textSize=26;
+ int[] customColors;
+ readonly ContextMenuStrip choices=new ContextMenuStrip();
+ Font entryFont;
+ readonly List<Button> colors=new List<Button>();
+ Mark mode;
+ int width=4;
+ Color color=Color.FromArgb(255,74,91);
+ Stroke draft;
+ TextBox entry;
+ Rectangle canvas;
+ float scale=1;
+ bool done;
+ int barHeight;
+ bool bottom;
+ public Markup(string original,Action<string,Bitmap> onSaved){
+  path=original;saved=onSaved;doc=new CanvasHistory(path);
+  Text="cptr   /   Markup";StartPosition=FormStartPosition.CenterScreen;KeyPreview=true;
+  BackColor=Color.FromArgb(14,18,26);DoubleBuffered=true;AutoScaleMode=AutoScaleMode.None;
+  var area=Screen.FromPoint(Cursor.Position).WorkingArea;
+  float dpi;using(var g=CreateGraphics())dpi=g.DpiX/96f;
+  dpi=Math.Min(dpi,(area.Width-40)/820f);
+  MinimumSize=new Size((int)(818*dpi),(int)(410*dpi));
+  ClientSize=new Size(Math.Min(area.Width-36,Math.Max((int)(960*dpi),doc.image.Width+48)),Math.Min(area.Height-80,Math.Max((int)(580*dpi),doc.image.Height+190)));
+  tools.BackColor=ink;tools.Size=new Size(794,92);Controls.Add(tools);
+  var names=new[]{"Pen","Highlight","Arrow","Box","Oval","Text","Blur","Pixelate","Crop"};
+  for(int i=0;i<9;i++){
+   int j=i;modes[i]=AddButton(names[i],9+i*86+(i==1?-12:0),8,i==0?72:i==1?96:84,35,()=>SelectMode((Mark)j));
+   tips.SetToolTip(modes[i],names[i]+"  ·  "+(i+1));
+  }
+  picker=AddButton("Color…",9,49,83,35,PickColor,false);
+  picker.Paint+=Icons.Paint;
+  var palette=new[]{color,Color.FromArgb(255,212,53),Color.FromArgb(106,239,205),Color.FromArgb(85,163,255),Color.FromArgb(197,139,255),Color.White,Color.Black};
+  foreach(var c in palette){
+   var swatch=AddButton("",101+colors.Count*25,55,22,23,()=>{color=c;RefreshBar();},false);
+   swatch.AccessibleName=ColorTranslator.ToHtml(c);
+   swatch.Paint+=(sender,e)=>{if(swatch.FlatAppearance.BorderSize>0)Icons.Draw(e.Graphics,"Done",Dark(c)?Color.White:Color.Black,4,4,14);};
+   swatch.BackColor=c;colors.Add(swatch);
+  }
+  fontChoice=AddButton("",99,49,177,35,PickFont,false);
+  thickness=AddButton("",281,49,80,35,PickSize,false);
+  choices.ShowImageMargin=false;choices.ShowCheckMargin=true;
+  choices.Closed+=(s,e)=>{if(entry!=null)entry.Focus();};
+  undo=AddButton("Undo",367,49,70,35,()=>History(false));
+  redo=AddButton("Redo",439,49,70,35,()=>History(true));
+  AddButton("Cancel",535,49,85,35,Close);
+  var save=AddButton("Done   ↵",627,49,155,35,Finish);
+  doneButton=save;
+  var handle=new Label{Text="⠿",TextAlign=ContentAlignment.MiddleCenter,ForeColor=Color.LightSteelBlue,Cursor=Cursors.SizeNS,Bounds=new Rectangle(509,49,26,35),Font=new Font("Segoe UI Symbol",12)};
+  tips.SetToolTip(handle,"Drag to the top or bottom");
+  handle.MouseMove+=(s,e)=>{
+   if(e.Button!=MouseButtons.Left)return;
+   bool lower=PointToClient(handle.PointToScreen(e.Location)).Y>ClientSize.Height/2;
+   if(lower!=bottom){bottom=lower;Fit();}
+  };
+  tools.Controls.Add(handle);
+  tools.Scale(new SizeF(dpi,dpi));barHeight=tools.Height;
+  tools.Paint+=(s,e)=>Theme.Current.Edge(e.Graphics,tools.ClientRectangle);
+  Resize+=(s,e)=>Fit();Fit();ApplyTheme();
+ }
+ public void ApplyTheme(){
+  var t=Theme.Current;
+  BackColor=t.Canvas;tools.BackColor=t.Surface;t.Caption(this);t.Menu(choices);
+  foreach(Control c in tools.Controls){
+   var b=c as Button;
+   if(b==null){c.ForeColor=t.Muted;continue;}
+   if(colors.Contains(b)||b==picker)continue;
+   t.StyleButton(b,b==doneButton);
+   if(b.Font.Name!=t.Face)b.Font=new Font(t.Face,9,FontStyle.Bold);
+  }
+  RefreshBar();tools.Invalidate(true);
+ }
+ void PickColor(){
+  using(var dialog=new ColorDialog{Color=color,FullOpen=true,AnyColor=true}){
+   if(customColors!=null)dialog.CustomColors=customColors;
+   if(dialog.ShowDialog(this)==DialogResult.OK){
+    color=dialog.Color;customColors=dialog.CustomColors;RefreshBar();
+   }
+  }
+  if(entry!=null)entry.Focus();
+ }
+ void ClearChoices(){
+  choices.SuspendLayout();while(choices.Items.Count>0)choices.Items[choices.Items.Count-1].Dispose();
+ }
+ void ShowChoices(Button owner){
+  choices.ResumeLayout(true);choices.Show(owner,new Point(0,bottom?0:owner.Height),bottom?ToolStripDropDownDirection.AboveRight:ToolStripDropDownDirection.BelowRight);
+ }
+ void PickSize(){
+  ClearChoices();
+  bool typing=mode==Mark.Text;
+  int[] sizes=typing?new[]{10,12,14,16,18,20,24,26,28,32,36,40,48,56,64,72,96,120}:new[]{1,2,3,4,5,6,8,10,12,16,20,24,32,48};
+  foreach(int value in sizes){
+   int n=value;
+   var item=new ToolStripMenuItem(n+" px"){Checked=n==(typing?textSize:width)};
+   item.Click+=(s,e)=>{if(typing)textSize=n;else width=n;RefreshBar();};
+   choices.Items.Add(item);
+  }
+  ShowChoices(thickness);
+ }
+ void PickFont(){
+  ClearChoices();
+  foreach(var f in FontFamily.Families){
+   using(f){
+    if(!f.IsStyleAvailable(FontStyle.Bold)||f.Name.StartsWith("@"))continue;
+    string name=f.Name;
+    var item=new ToolStripMenuItem(name){Checked=name==family};
+    item.Click+=(s,e)=>{family=name;RefreshBar();};
+    choices.Items.Add(item);
+   }
+  }
+  ShowChoices(fontChoice);
+ }
+ Button AddButton(string caption,int x,int y,int w,int h,Action click,bool commit=true){
+  var b=new Button{Bounds=new Rectangle(x,y,w,h),Text=caption,FlatStyle=FlatStyle.Flat,BackColor=Color.FromArgb(46,55,72),ForeColor=Color.White,Font=new Font("Segoe UI",9,FontStyle.Bold),TabStop=false,Cursor=Cursors.Hand,UseVisualStyleBackColor=false};
+  b.FlatAppearance.BorderSize=0;b.Click+=(s,e)=>{if(commit)CommitText();click();if(!IsDisposed&&entry==null)ActiveControl=null;};
+  tools.Controls.Add(b);return b;
+ }
+ void RefreshBar(){
+  for(int i=0;i<modes.Length;i++){
+   Theme.Current.StyleButton(modes[i],i==(int)mode);
+  }
+  bool typing=mode==Mark.Text;
+  fontChoice.Visible=typing;fontChoice.Text=family+"   ▾";fontChoice.AutoEllipsis=true;
+  foreach(var b in colors){b.Visible=!typing;b.FlatAppearance.BorderColor=b.BackColor==Color.White?Color.SlateGray:Color.White;b.FlatAppearance.BorderSize=b.BackColor.ToArgb()==color.ToArgb()?3:0;}
+  picker.BackColor=color;picker.ForeColor=Dark(color)?Color.White:Color.Black;
+  picker.FlatAppearance.BorderColor=Color.SlateGray;
+  tips.SetToolTip(picker,"Choose color   #"+(color.ToArgb()&0xffffff).ToString("X6"));
+  thickness.Enabled=mode!=Mark.Crop;
+  thickness.Text=(typing?textSize:width)+" px  ▾";
+  tips.SetToolTip(thickness,typing?"Font size":mode==Mark.Blur||mode==Mark.Pixelate?"Effect strength":"Stroke width");
+  if(entry!=null)PositionEntry();
+  undo.Enabled=doc.CanUndo;redo.Enabled=doc.CanRedo;Invalidate();
+ }
+ static bool Dark(Color c){return 299*c.R+587*c.G+114*c.B<145000;}
+ void SelectMode(Mark m){
+  mode=m;if(m==Mark.Highlight)color=colors[1].BackColor;
+  RefreshBar();
+ }
+ void Fit(){
+  tools.Location=new Point((ClientSize.Width-tools.Width)/2,bottom?ClientSize.Height-barHeight-38:12);
+  int top=barHeight+30,h=Math.Max(1,ClientSize.Height-top-38);
+  var im=doc.image;
+  scale=Math.Max(.001f,Math.Min(3f,Math.Min((ClientSize.Width-36f)/im.Width,(float)h/im.Height)));
+  int w=Math.Max(1,(int)(im.Width*scale)),height=Math.Max(1,(int)(im.Height*scale));
+  canvas=new Rectangle((ClientSize.Width-w)/2,(bottom?12:top)+(h-height)/2,w,height);
+  if(entry!=null)PositionEntry();Invalidate();
+ }
+ protected override void OnPaint(PaintEventArgs e){
+  var g=e.Graphics;
+  g.InterpolationMode=scale>=1?InterpolationMode.NearestNeighbor:InterpolationMode.Bilinear;
+  g.PixelOffsetMode=PixelOffsetMode.Half;
+  g.DrawImage(doc.image,canvas,0,0,doc.image.Width,doc.image.Height,GraphicsUnit.Pixel);
+  if(draft!=null&&entry==null){
+   var state=g.Save();g.SetClip(canvas);g.TranslateTransform(canvas.X,canvas.Y);g.ScaleTransform(scale,scale);draft.Draw(g);g.Restore(state);
+  }
+  string hint=mode==Mark.Text?"Click to type   ·   Enter places text":mode==Mark.Crop?"Drag to crop   ·   Release to apply":"Drag to draw   ·   1–9 tools";
+  if(Theme.Current.Retro||Theme.Current.XP){
+   var footer=new Rectangle(0,ClientSize.Height-32,ClientSize.Width,32);
+   using(var brush=new SolidBrush(ink))g.FillRectangle(brush,footer);
+   Theme.Current.Edge(g,footer,true);
+  }
+  TextRenderer.DrawText(g,doc.image.Width+" × "+doc.image.Height+"     /     "+hint+"     /     Ctrl+Z undo   ·   Enter saves a copy",Font,new Rectangle(0,ClientSize.Height-33,ClientSize.Width,28),Theme.Current.Muted,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);
+ }
+ Point Map(Point p){
+  return new Point(Math.Max(0,Math.Min(doc.image.Width-1,(int)((p.X-canvas.X)/scale))),Math.Max(0,Math.Min(doc.image.Height-1,(int)((p.Y-canvas.Y)/scale))));
+ }
+ protected override void OnMouseDown(MouseEventArgs e){
+  if(e.Button!=MouseButtons.Left||!canvas.Contains(e.Location)||draft!=null&&entry==null)return;
+  CommitText();
+  draft=new Stroke{tool=mode,color=color,width=width};draft.points.Add(Map(e.Location));
+  if(mode==Mark.Text){
+   entry=new TextBox{BackColor=ink,ForeColor=color==Color.Black?Color.White:color,BorderStyle=BorderStyle.FixedSingle};
+   Controls.Add(entry);PositionEntry();entry.Focus();return;
+  }
+  Capture=true;
+ }
+ void PositionEntry(){
+  var p=draft.points[0];int x=canvas.X+(int)(scale*p.X),y=canvas.Y+(int)(scale*p.Y);
+  draft.family=family;draft.textSize=textSize;draft.color=color;
+  entry.BackColor=Dark(color)?Color.White:Color.FromArgb(25,30,40);entry.ForeColor=color;
+  var previous=entryFont;
+  entry.Font=entryFont=new Font(family,Math.Max(12,textSize*scale),FontStyle.Bold,GraphicsUnit.Pixel);
+  if(previous!=null)previous.Dispose();
+  entry.Width=Math.Min(ClientSize.Width-16,Math.Max(160,canvas.Right-x));
+  entry.Location=new Point(Math.Min(x,ClientSize.Width-entry.Width-8),Math.Min(y,ClientSize.Height-entry.Height-4));
+ }
+ void CommitText(){
+  if(entry==null)return;
+  draft.text=entry.Text;entry.Dispose();entry=null;
+  if(!String.IsNullOrWhiteSpace(draft.text))doc.Add(draft);
+  draft=null;RefreshBar();
+ }
+ protected override void OnMouseMove(MouseEventArgs e){
+  Cursor=canvas.Contains(e.Location)?(mode==Mark.Text?Cursors.IBeam:Cursors.Cross):Cursors.Default;
+  if(draft==null||entry!=null)return;
+  var pts=draft.points;Point p=Map(e.Location);
+  if(p==pts[pts.Count-1])return;
+  if(pts.Count==2&&mode!=Mark.Pen&&mode!=Mark.Highlight)pts[1]=p;else pts.Add(p);
+  Invalidate(canvas);
+ }
+ protected override void OnMouseUp(MouseEventArgs e){
+  if(draft==null||entry!=null||e.Button!=MouseButtons.Left)return;
+  OnMouseMove(e);var s=draft;draft=null;Capture=false;
+  var r=s.Bounds;
+  if(mode==Mark.Pen||mode==Mark.Highlight||mode==Mark.Arrow&&s.points.Count>1||r.Width>1&&r.Height>1)doc.Add(s);
+  Fit();RefreshBar();
+ }
+ protected override void OnMouseCaptureChanged(EventArgs e){
+  base.OnMouseCaptureChanged(e);
+  if(!Capture&&draft!=null&&entry==null){draft=null;Invalidate();}
+ }
+ void History(bool forward){
+  if(forward)doc.Redo();else doc.Undo();Fit();RefreshBar();
+ }
+ protected override bool ProcessCmdKey(ref Message msg,Keys key){
+  if(key==Keys.Escape){
+   if(draft==null)Close();
+   else{if(entry!=null)entry.Dispose();entry=null;draft=null;Capture=false;Invalidate();}
+   return true;
+  }
+  if(key==Keys.Enter){if(entry!=null)CommitText();else if(draft==null)Finish();return true;}
+  if(entry==null&&draft==null){
+   if(key==(Keys.Control|Keys.Z)){History(false);return true;}
+   if(key==(Keys.Control|Keys.Y)||key==(Keys.Control|Keys.Shift|Keys.Z)){History(true);return true;}
+   if(key>=Keys.D1&&key<=Keys.D9){SelectMode((Mark)(key-Keys.D1));return true;}
+  }
+  return base.ProcessCmdKey(ref msg,key);
+ }
+ void Finish(){
+  try{string edited=doc.Save(path);saved(edited,doc.image);done=true;Close();}
+  catch(Exception ex){MessageBox.Show(this,ex.Message,"Could not finish edit");}
+ }
+ protected override void OnFormClosing(FormClosingEventArgs e){
+  if(!done&&(doc.CanUndo||entry!=null)&&e.CloseReason==CloseReason.UserClosing)
+   e.Cancel=MessageBox.Show(this,"Discard your edits? The original screenshot will stay saved.","cptr",MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes;
+  base.OnFormClosing(e);
+ }
+ protected override void Dispose(bool disposing){if(disposing){choices.Dispose();tips.Dispose();if(entryFont!=null)entryFont.Dispose();if(doc!=null)doc.Dispose();}base.Dispose(disposing);}
+}

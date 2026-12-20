@@ -1,0 +1,581 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Diagnostics;
+using System.IO;
+using System.Windows.Forms;
+using System.Threading.Tasks;
+using System.Globalization;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Linq;
+
+sealed class Cue {
+ public Stroke art;
+ public double start,end;
+ public Cue Clone(){return (Cue)MemberwiseClone();}
+}
+sealed class Cut {
+ public double left,right;
+ public List<Cue> cues=new List<Cue>();
+ public Cut Clone(){return new Cut{left=left,right=right,cues=cues.Select(c=>c.Clone()).ToList()};}
+}
+sealed class Movie {
+ public string file;
+ public int w,h,pw,ph;
+ public double duration;
+ static string N(double d){return d.ToString("0.######",CultureInfo.InvariantCulture);}
+ static string Q(string s){return "\""+s+"\"";}
+ internal static string Tool(string tool){
+  string name=tool+".exe";
+  var roots=new[]{Application.StartupPath,Environment.GetEnvironmentVariable("PATH"),
+   Environment.GetEnvironmentVariable("PATH",EnvironmentVariableTarget.User),
+   Environment.GetEnvironmentVariable("PATH",EnvironmentVariableTarget.Machine)};
+  foreach(var paths in roots){
+   if(string.IsNullOrEmpty(paths))continue;
+   foreach(string raw in paths.Split(';')){
+    string dir=raw.Trim().Trim('"');
+    if(dir.Length<3||dir[1]!=':'||(dir[2]!='\\'&&dir[2]!='/'))continue;
+    try{
+     string candidate=Path.Combine(dir,name);
+     if(File.Exists(candidate))return candidate;
+    }catch(ArgumentException){}
+   }
+  }
+  return null;
+ }
+ static ProcessStartInfo Info(string tool,string args){
+  string exe=Tool(tool);
+  if(exe==null)throw new IOException("Install "+tool+".exe beside cptr or on PATH.");
+  return new ProcessStartInfo(exe,args){UseShellExecute=false,CreateNoWindow=true,RedirectStandardError=true,RedirectStandardOutput=true};
+ }
+ static string Run(ProcessStartInfo info){
+  using(var p=Process.Start(info)){
+   var errors=p.StandardError.ReadToEndAsync();string output=p.StandardOutput.ReadToEnd();p.WaitForExit();
+   if(p.ExitCode!=0)throw new IOException(errors.Result.Length>0?errors.Result.Substring(0,Math.Min(600,errors.Result.Length)):"Unable to process this video.");
+   return output;
+  }
+ }
+ public static Movie Open(string path){
+  var m=new Movie{file=Path.GetFullPath(path)};
+  var result=Run(Info("ffprobe","-v error -select_streams V:0 -show_entries stream=width,height:stream_side_data=rotation:format=duration -of default=noprint_wrappers=1 "+Q(m.file)));
+  int rotation=0;
+  foreach(string line in result.Split('\n')){
+   var a=line.Trim().Split('=');if(a.Length!=2)continue;
+   if(a[0]=="width")int.TryParse(a[1],out m.w);
+   if(a[0]=="height")int.TryParse(a[1],out m.h);
+   if(a[0]=="rotation")int.TryParse(a[1],out rotation);
+   if(a[0]=="duration")double.TryParse(a[1],NumberStyles.Float,CultureInfo.InvariantCulture,out m.duration);
+  }
+  if(Math.Abs(rotation)%180==90){int t=m.w;m.w=m.h;m.h=t;}
+  if(m.w<=0||m.h<=0||m.duration<=0||!File.Exists(m.file))throw new IOException("No video with a known duration was found.");
+  double factor=Math.Min(1,Math.Min(1280.0/m.w,800.0/m.h));
+  m.pw=Math.Max(1,(int)(m.w*factor));m.ph=Math.Max(1,(int)(m.h*factor));return m;
+ }
+ public Process Preview(double time,bool play){
+  string args="-v error -nostdin -ss "+N(Math.Max(0,Math.Min(time,duration-.08)))+" -i "+Q(file)+" -map 0:V:0 -an -vf "+(play?"fps=24,":"")+"scale="+pw+":"+ph+":flags=bilinear -pix_fmt bgra "+(play?"":"-frames:v 1 ")+"-f rawvideo pipe:1";
+  return Process.Start(Info("ffmpeg",args));
+ }
+ public static async Task<Bitmap> Read(Process process,byte[] bytes,int width,int height){
+  var stream=process.StandardOutput.BaseStream;
+  int pos=0;
+  while(pos<bytes.Length){
+   int count=await stream.ReadAsync(bytes,pos,bytes.Length-pos).ConfigureAwait(false);
+   if(count==0)return null;pos+=count;
+  }
+  var b=new Bitmap(width,height,PixelFormat.Format32bppRgb);
+  var data=b.LockBits(new Rectangle(0,0,width,height),ImageLockMode.WriteOnly,b.PixelFormat);
+  Marshal.Copy(bytes,0,data.Scan0,bytes.Length);b.UnlockBits(data);return b;
+ }
+ public string Export(Cut cut,string folder,bool gpu){
+  Directory.CreateDirectory(folder);
+  string name=Path.GetFileNameWithoutExtension(file)+" - edited";
+  string output=Path.Combine(folder,name+".mp4");
+  for(int i=2;File.Exists(output);i++)output=Path.Combine(folder,name+" "+i+".mp4");
+  var tmp=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"cptr-"+Guid.NewGuid().ToString("N")));
+  string partial=Path.Combine(folder,"."+Guid.NewGuid().ToString("N")+".mp4");
+  try{
+   var inputs=new StringBuilder("-v error -nostdin -n -ss "+N(cut.left)+" -t "+N(cut.right-cut.left)+" -i "+Q(file));
+   var graph=new StringBuilder("[0:V:0]setpts=PTS-STARTPTS,format=yuv444p[v0];");
+   int index=0,input=0;
+   foreach(var c in cut.cues){
+    if(c.end<=cut.left||c.start>=cut.right)continue;
+    var s=c.art;var r=s.Bounds;
+    string on="enable='gte(t,"+N(c.start-cut.left)+")*lt(t,"+N(c.end-cut.left)+")'";
+    string prev="[v"+index+"]",next="[v"+(++index)+"]";
+    if(s.tool==Mark.Blur||s.tool==Mark.Pixelate){
+     int block=Math.Max(4,s.width*4);
+     string fx=s.tool==Mark.Blur?"gblur=sigma="+s.width:"scale="+Math.Max(1,r.Width/block)+":"+Math.Max(1,r.Height/block)+":flags=area,scale="+r.Width+":"+r.Height+":flags=neighbor";
+     graph.Append(prev+"split[base"+index+"][region"+index+"];[region"+index+"]crop="+r.Width+":"+r.Height+":"+r.X+":"+r.Y+","+fx+"[fx"+index+"];[base"+index+"][fx"+index+"]overlay="+r.X+":"+r.Y+":format=yuv444:"+on+next+";");
+    }else{
+     string png=Path.Combine(tmp.FullName,index+".png");
+     using(var b=new Bitmap(w,h,PixelFormat.Format32bppArgb)){
+      using(var g=Graphics.FromImage(b))s.Draw(g);
+      b.Save(png,ImageFormat.Png);
+     }
+     inputs.Append(" -i "+Q(png));
+     graph.Append(prev+"["+(++input)+":v]overlay=format=yuv444:"+on+next+";");
+    }
+   }
+   graph.Append("[v"+index+"]pad=ceil(iw/2)*2:ceil(ih/2)*2,format=yuv420p[out]");
+   string script=Path.Combine(tmp.FullName,"render.txt");File.WriteAllText(script,graph.ToString());
+   string args=inputs+" -filter_complex_threads 3 -/filter_complex "+Q(script)+" -map [out] -map 0:a:0? -c:a aac -b:a 192k -movflags +faststart -t "+N(cut.right-cut.left);
+   bool encoded=false;
+   if(gpu)try{
+    if(Cptr.Encoder()=="h264_nvenc"){Run(Info("ffmpeg",args+" -c:v h264_nvenc -preset p4 -cq 19 "+Q(partial)));encoded=true;}
+   }catch(Exception){if(File.Exists(partial))File.Delete(partial);}
+   if(!encoded)Run(Info("ffmpeg",args+" -c:v libx264 -preset veryfast -crf 18 -threads 4 "+Q(partial)));
+   if(!File.Exists(partial)||new FileInfo(partial).Length<900)throw new IOException("No frames exported. Try a longer selection.");
+   File.Move(partial,output);return output;
+  }finally{
+   try{if(File.Exists(partial))File.Delete(partial);tmp.Delete(true);}catch(IOException){}
+  }
+ }
+}
+
+sealed class VideoEditor:Form {
+ readonly Movie movie;
+ public string SourcePath{get{return movie.file;}}
+ readonly string folder;
+ readonly Action<string> saved;
+ Cut cut;
+ readonly Stack<Cut> undo=new Stack<Cut>(),redo=new Stack<Cut>();
+ Color mint{get{return Theme.Current.Accent;}}
+ Color ink{get{return Theme.Current.Surface;}}
+ Color panel{get{return Theme.Current.Button;}}
+ public void ApplyTheme(){
+  var t=Theme.Current;BackColor=t.Canvas;t.Caption(this);
+  if(Font.Name!=t.Face)Font=new Font(t.Face,Math.Max(10,U(13)),FontStyle.Regular,GraphicsUnit.Pixel);
+  foreach(Control c in Controls){
+   var button=c as Button;
+   if(button!=null&&button!=swatch)t.StyleButton(button,button==export||button==modes[mode]);
+  }
+  Invalidate(true);
+ }
+ readonly List<Button> modes=new List<Button>();
+ Button play,export,size,back,forward,delete,swatch;
+ readonly List<Button> controls=new List<Button>();
+ int width=4,selected=-1,firstRow,drag=-1;
+ int rangeAnchor=-1,dragRow=-1,downX;
+ bool moved;
+ int Low{get{return Math.Min(rangeAnchor,selected);}}
+ int High{get{return Math.Max(rangeAnchor,selected);}}
+ bool Chosen(int i){return i>=Low&&i<=High;}
+ void SelectRow(int i,bool extend){
+  if(!extend||rangeAnchor<0)rangeAnchor=i;
+  selected=i;RefreshUi();
+ }
+ double time,anchor,oldStart,oldEnd;
+ int mode;
+ Color color=Color.FromArgb(255,70,85);
+ Stroke draft;
+ TextBox text;
+ Bitmap frame;
+ Process reader;
+ bool playing,busy,dirty,closing;
+ string status="Loading video…";
+ Rectangle view;
+ readonly Timer seek=new Timer{Interval=85};
+ readonly float dpi;
+ int U(int n){return (int)Math.Round(n*dpi);}
+ readonly HScrollBar horizontal=new HScrollBar{TabStop=false,AccessibleName="Scroll through time"};
+ readonly VScrollBar vertical=new VScrollBar{TabStop=false,AccessibleName="Scroll annotation tracks"};
+ Button match,zoomIn,zoomOut,fit;
+ double fraction=.38,zoom=1,origin;
+ bool splitting;
+ int gripOffset;
+ int Y{get{return Math.Max(U(176),Math.Min(ClientSize.Height-U(213),(int)Math.Round(ClientSize.Height*(1-fraction))));}}
+ int RowHeight{get{return Math.Max(1,U(26));}}
+ int Rows{get{return Math.Max(1,(ClientSize.Height-Y-U(160))/RowHeight);}}
+ int ScrollY{get{return ClientSize.Height-U(54);}}
+ int X{get{return U(134);}}
+ int Span{get{return Math.Max(1,ClientSize.Width-X-U(42));}}
+ double Duration{get{return movie.duration/zoom;}}
+ int At(double t){return X+(int)Math.Round(Span*(t-origin)/Duration);}
+ double Limit(double x,double lo,double hi){return Math.Max(lo,Math.Min(x,hi));}
+ double When(int x){return origin+Limit((x-X)/(double)Span,0,1)*Duration;}
+ void Pan(double start){
+  origin=Limit(start,0,Math.Max(0,movie.duration-Duration));
+  horizontal.Value=Math.Min(horizontal.Maximum-horizontal.LargeChange+1,(int)Math.Round(origin/movie.duration*1000000));
+  Invalidate(new Rectangle(0,Y,ClientSize.Width,ClientSize.Height-Y));
+ }
+ void ZoomTo(double next,double pivot){
+  double relative=Limit((pivot-origin)/Duration,0,1);
+  zoom=Limit(next,1,128);
+  horizontal.LargeChange=(int)Math.Round(1000000/zoom);
+  horizontal.SmallChange=horizontal.LargeChange/12;
+  horizontal.Enabled=!busy&&zoom>1;
+  zoomOut.Enabled=fit.Enabled=!busy&&zoom>1;zoomIn.Enabled=!busy&&zoom<128;
+  Pan(pivot-relative*Duration);
+ }
+ void Follow(){
+  if(time<origin||time>origin+Duration)Pan(time-Duration*.15);
+ }
+ void SyncRows(){
+  int count=cut.cues.Count;
+  firstRow=Math.Max(0,Math.Min(firstRow,count-Rows));
+  vertical.Maximum=Math.Max(0,count-1);vertical.LargeChange=Rows;vertical.SmallChange=1;
+  vertical.Value=firstRow;vertical.Enabled=!busy&&count>Rows;
+ }
+ double MinLen{get{return Math.Min(.08,movie.duration/2);}}
+ static string Clock(double t){return TimeSpan.FromSeconds(t).ToString(t>=3600?@"hh\:mm\:ss\.ff":@"mm\:ss\.ff");}
+ public VideoEditor(Movie m,string output,Action<string> callback){
+  movie=m;folder=output;saved=callback;cut=new Cut{right=m.duration};
+  Text="cptr   /   Video markup     ·     "+Path.GetFileName(m.file);
+  BackColor=Color.FromArgb(13,17,24);DoubleBuffered=true;KeyPreview=true;AutoScaleMode=AutoScaleMode.None;
+  var area=Screen.FromPoint(Cursor.Position).WorkingArea;
+  using(var g=CreateGraphics())dpi=Math.Min(g.DpiX/96f,Math.Min((area.Width-32)/1050f,(area.Height-55)/590f));
+  StartPosition=FormStartPosition.Manual;
+  MinimumSize=new Size(U(1040),U(580));
+  Size=new Size(Math.Min(area.Width,U(1240)),Math.Min(area.Height,U(840)));
+  Location=new Point(area.Left+(area.Width-Width)/2,area.Top+(area.Height-Height)/2);
+  Font=new Font("Segoe UI",Math.Max(10,U(13)),FontStyle.Regular,GraphicsUnit.Pixel);
+  for(int i=0;i<8;i++){
+   int index=i;
+   modes.Add(Btn(((Mark)i).ToString(),12+i*80+(i==1?-13:0),12,i==0?64:i==1?90:77,()=>Choose(index)));
+  }
+  swatch=Btn("",660,12,36,()=>{
+   using(var d=new ColorDialog{Color=color,FullOpen=true})if(d.ShowDialog(this)==DialogResult.OK)color=d.Color;
+   swatch.BackColor=color;
+  });
+  swatch.AccessibleName="Choose color";swatch.Paint+=Icons.Paint;
+  size=Btn("4 px",702,12,60,()=>{width=width==2?4:width==4?8:width==8?12:2;size.Text=width+" px";});
+  back=Btn("Undo",779,12,64,()=>History(undo,redo));
+  forward=Btn("Redo",847,12,64,()=>History(redo,undo));
+  delete=Btn("Delete",915,12,84,Remove);
+  play=Btn("Play",-1,0,86,Toggle);
+  Btn("Set in",-1,0,77,()=>{SaveState();cut.left=Math.Min(time,cut.right-MinLen);RefreshUi();});
+  Btn("Set out",-1,0,77,()=>{SaveState();cut.right=Math.Max(time,cut.left+MinLen);RefreshUi();});
+  Btn("Reset trim",-1,0,100,()=>{SaveState();cut.left=0;cut.right=movie.duration;RefreshUi();});
+  export=Btn("Export MP4",-1,0,144,Export);export.BackColor=mint;export.ForeColor=ink;
+  match=Btn("Match longest",0,0,120,MatchLongest);
+  zoomOut=Btn("−",0,0,33,()=>ZoomTo(zoom/2,time));
+  zoomIn=Btn("+",0,0,33,()=>ZoomTo(zoom*2,time));
+  zoomIn.AccessibleName="Zoom in";zoomOut.AccessibleName="Zoom out";
+  fit=Btn("Fit",0,0,45,()=>ZoomTo(1,0));
+  horizontal.Maximum=999999;
+  horizontal.Scroll+=(s,e)=>Pan(e.NewValue*movie.duration/1000000);
+  vertical.Scroll+=(s,e)=>{firstRow=e.NewValue;Invalidate();};
+  Controls.AddRange(new Control[]{horizontal,vertical});
+  ZoomTo(1,0);
+  seek.Tick+=(s,e)=>{seek.Stop();Decode(false);};
+  Shown+=(s,e)=>Decode(false);
+  Resize+=(s,e)=>LayoutVideo();LayoutVideo();Choose(0);RefreshUi();ApplyTheme();
+ }
+ Button Btn(string title,int x,int y,int w,Action action){
+  var b=new Button{Text=title,FlatStyle=FlatStyle.Flat,BackColor=panel,ForeColor=Theme.Current.Text,TabStop=false,Cursor=Cursors.Hand,Bounds=new Rectangle(U(x),U(y),U(w),U(34))};
+  b.FlatAppearance.BorderSize=0;
+  b.Click+=(s,e)=>{CommitText();if(b!=play)Stop();ActiveControl=null;action();};
+  Controls.Add(b);if(x<0)controls.Add(b);return b;
+ }
+ void LayoutVideo(){
+  if(ClientSize.Height<=0||ClientSize.Width<=0)return;
+  int x=U(16);
+  foreach(var b in controls){b.Location=new Point(b==export?ClientSize.Width-b.Width-U(18):x,Y+U(8));x+=b.Width+U(6);}
+  match.Location=new Point(export.Left-U(130),Y+U(8));
+  horizontal.Bounds=new Rectangle(X,ScrollY,Span,U(20));
+  vertical.Bounds=new Rectangle(X+Span+U(10),Y+U(100),U(21),ScrollY-Y-U(104));
+  zoomOut.Bounds=new Rectangle(U(7),ScrollY-U(3),U(34),U(26));
+  zoomIn.Bounds=new Rectangle(U(45),ScrollY-U(3),U(34),U(26));
+  fit.Bounds=new Rectangle(U(83),ScrollY-U(3),U(44),U(26));
+  SyncRows();
+  double factor=Math.Min((ClientSize.Width-U(32))/(double)movie.w,Math.Max(1,Y-U(92))/(double)movie.h);
+  int w=Math.Max(1,(int)(movie.w*factor)),h=Math.Max(1,(int)(movie.h*factor));
+  view=new Rectangle((ClientSize.Width-w)/2,U(60)+(Y-U(92)-h)/2,w,h);Invalidate();
+ }
+ void Choose(int i){
+  mode=i;
+  for(int j=0;j<modes.Count;j++)Theme.Current.StyleButton(modes[j],i==j);
+  if(mode==1)color=Color.Gold;swatch.BackColor=color;Invalidate();
+ }
+ void SaveState(){undo.Push(cut.Clone());redo.Clear();dirty=true;}
+ void History(Stack<Cut> from,Stack<Cut> to){
+  if(from.Count==0)return;to.Push(cut);cut=from.Pop();dirty=true;SelectRow(-1,false);
+ }
+ void Remove(){if(selected<0)return;SaveState();cut.cues.RemoveRange(Low,High-Low+1);SelectRow(-1,false);}
+ void RefreshUi(){
+  SyncRows();match.Enabled=High>Low;
+  back.Enabled=undo.Count>0;forward.Enabled=redo.Count>0;delete.Enabled=selected>=0;Invalidate();
+ }
+ void Stop(){
+  seek.Stop();playing=false;play.Text="Play";var p=reader;reader=null;
+  if(p!=null)try{if(!p.HasExited)p.Kill();}catch(InvalidOperationException){}
+ }
+ void Toggle(){
+  if(playing){Stop();Invalidate();return;}
+  if(time>=cut.right-.02||time<cut.left)time=cut.left;
+  Decode(true);
+ }
+ void Jump(double t){
+  Stop();time=Limit(t,0,movie.duration);if(drag<0)Follow();seek.Start();Invalidate();
+ }
+ async void Decode(bool run){
+  Stop();if(closing)return;
+  Process p=null;
+  try{
+   double start=time;
+   p=reader=movie.Preview(start,run);var errors=p.StandardError.ReadToEndAsync();
+   playing=run;play.Text=run?"Pause":"Play";
+   byte[] bytes=new byte[movie.pw*movie.ph*4];int count=0;
+   var clock=new Stopwatch();
+   while(p==reader){
+    var next=await Movie.Read(p,bytes,movie.pw,movie.ph);
+    if(next==null){
+     if(reader==p&&count==0){string error=await errors;throw new IOException(error.Length>0?error:"Could not decode this frame.");}
+     break;
+    }
+    if(!clock.IsRunning)clock.Start();
+    double offset=count++/24.0;
+    int delay=(int)(offset*1000-clock.ElapsedMilliseconds);
+    if(delay>0)await Task.Delay(delay);
+    if(reader!=p||run&&start+offset>=cut.right){next.Dispose();break;}
+    if(frame!=null)frame.Dispose();frame=next;time=start+offset;if(run)Follow();status="";Invalidate();
+    if(!run)break;
+   }
+   if(run&&reader==p)time=cut.right;
+  }catch(Exception ex){if(reader==p&&!closing)status=ex.Message.Split('\n')[0];}
+  finally{if(p==reader&&!closing){Stop();Invalidate();}if(p!=null)p.Dispose();}
+ }
+ void LabelAt(Graphics g,string label,int x,int y,int w,Color c){
+  TextRenderer.DrawText(g,label,Font,new Rectangle(x,y,w,U(22)),c,TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix);
+ }
+ void Fill(Graphics g,Color c,int x,int y,int w,int h){using(var b=new SolidBrush(c))g.FillRectangle(b,x,y,Math.Max(1,w),h);}
+ void Track(Graphics g,string name,double a,double b,int y,Color c,bool active){
+  int l=At(a),r=At(b);
+  LabelAt(g,name,U(14),y,X-U(19),active?mint:Theme.Current.Text);
+  Fill(g,panel,X,y,Span,U(21));
+  Theme.Current.Edge(g,new Rectangle(X,y,Span,U(21)),true);
+  if(l>=X+Span||r<=X){
+   LabelAt(g,r<=X?"◀ Earlier":"Later ▶",r<=X?X+U(7):X+Span-U(74),y,U(70),Theme.Current.Muted);return;
+  }
+  var state=g.Save();g.SetClip(new Rectangle(X,y,Span,U(21)));
+  Fill(g,c,l,y,r-l,U(21));
+  Color handle=c.GetBrightness()>.60?Color.FromArgb(29,29,37):Color.White;
+  Fill(g,handle,l,y,U(3),U(21));Fill(g,handle,r-U(3),y,U(3),U(21));
+  Theme.Current.Edge(g,new Rectangle(l,y,r-l,U(21)));
+  g.Restore(state);
+ }
+ protected override void OnPaint(PaintEventArgs e){
+  var g=e.Graphics;
+  Fill(g,ink,0,0,ClientSize.Width,U(56));Fill(g,ink,0,Y,ClientSize.Width,ClientSize.Height-Y);
+  Fill(g,panel,0,Y-U(24),ClientSize.Width,U(24));
+  var theme=Theme.Current;
+  theme.Edge(g,new Rectangle(0,0,ClientSize.Width,U(56)));
+  theme.Edge(g,new Rectangle(0,Y,ClientSize.Width,ClientSize.Height-Y));
+  if((theme.Retro||theme.XP)){
+   using(var gradient=new System.Drawing.Drawing2D.LinearGradientBrush(new Rectangle(0,Y-U(24),ClientSize.Width,U(24)),theme.XP?Color.CornflowerBlue:theme.Title,Theme.Mix(theme.Title,theme.Accent,28),theme.XP?90f:0f))
+    g.FillRectangle(gradient,0,Y-U(24),ClientSize.Width,U(24));
+  }
+  Color band=(theme.Retro||theme.XP)?theme.TitleText:theme.Muted;
+  Fill(g,splitting?mint:band,ClientSize.Width/2-U(38),Y-U(14),U(76),U(4));
+  string rows=cut.cues.Count==0?"No annotations":"Tracks "+(firstRow+1)+"–"+Math.Min(firstRow+Rows,cut.cues.Count)+" of "+cut.cues.Count;
+  LabelAt(g,rows+(cut.cues.Count>Rows?"   ·   Scroll for more":""),U(14),Y-U(23),U(340),(theme.Retro||theme.XP)?theme.TitleText:mint);
+  LabelAt(g,"Drag to resize",ClientSize.Width/2+U(53),Y-U(23),U(125),band);
+  LabelAt(g,"Zoom  "+zoom+"×    "+Clock(origin)+" – "+Clock(origin+Duration),ClientSize.Width-U(289),Y-U(23),U(285),band);
+  if(frame!=null){
+   Bitmap composed=null;
+   bool filter=cut.cues.Any(c=>c.start<=time&&time<c.end&&(c.art.tool==Mark.Blur||c.art.tool==Mark.Pixelate));
+   if(filter)foreach(var cue in cut.cues)if(cue.start<=time&&time<cue.end){
+    if(composed==null)composed=new Bitmap(frame);
+    var s=cue.art;if(s.tool!=Mark.Blur&&s.tool!=Mark.Pixelate){using(var layer=Graphics.FromImage(composed)){layer.ScaleTransform((float)movie.pw/movie.w,(float)movie.ph/movie.h);s.Draw(layer);}continue;}
+    var art=new Stroke{tool=s.tool,color=s.color,width=Math.Max(1,s.width*movie.pw/movie.w),text=s.text};
+    foreach(var pt in s.points)art.points.Add(new Point(pt.X*movie.pw/movie.w,pt.Y*movie.ph/movie.h));
+    art.Apply(ref composed);
+
+   }
+   g.DrawImage(composed??frame,view);if(composed!=null)composed.Dispose();
+   if(!filter||draft!=null&&text==null){
+    var state=g.Save();g.SetClip(view);g.TranslateTransform(view.X,view.Y);g.ScaleTransform((float)view.Width/movie.w,(float)view.Height/movie.h);
+    if(!filter)foreach(var cue in cut.cues)if(cue.start<=time&&time<cue.end)cue.art.Draw(g);
+    if(draft!=null&&text==null)draft.Draw(g);
+    g.Restore(state);
+   }
+  }
+  LabelAt(g,Clock(time)+" / "+Clock(movie.duration)+"   ·   Trim "+Clock(cut.right-cut.left)+"   ·   Muted preview",U(395),Y+U(14),match.Left-U(399),Theme.Current.Text);
+  LabelAt(g,"Seek",U(14),Y+U(50),X,Theme.Current.Muted);
+  Fill(g,panel,X,Y+U(59),Span,U(4));Fill(g,mint,X,Y+U(59),(int)Limit(At(time)-X,0,Span),U(4));
+  Track(g,"Trim",cut.left,cut.right,Y+U(74),Theme.Current.Trim,false);
+  for(int i=firstRow;i<Math.Min(firstRow+Rows,cut.cues.Count);i++){
+   var c=cut.cues[i];int y=Y+U(100)+(i-firstRow)*RowHeight;
+   if(Chosen(i))Fill(g,Theme.Mix(ink,mint,15),U(6),y,X-U(10),U(21));
+   Track(g,(i+1)+"   "+c.art.tool,c.start,c.end,y,Chosen(i)?Theme.Current.Lane(i):Theme.Current.Track,Chosen(i));
+  }
+  if(time>=origin&&time<=origin+Duration){
+   var needle=theme.Name=="Classic 95"?Color.Maroon:theme.Name=="Porcelain"?Color.Crimson:mint;
+   Fill(g,Color.FromArgb(132,needle.GetBrightness()<.5?Color.White:Color.Black),At(time)-U(2),Y+U(53),U(4),ScrollY-Y-U(60));
+   Fill(g,needle,At(time)-U(1),Y+U(53),U(2),ScrollY-Y-U(60));using(var brush=new SolidBrush(needle))g.FillEllipse(brush,At(time)-U(5),Y+U(56),U(10),U(10));
+  }
+  string hint="Ctrl + wheel to zoom   ·   Shift + wheel to scroll in time   ·   Drag the divider to show more tracks   ·   Space plays";
+  if(selected>=0)hint="Shift-click to select a range   ·   Ctrl+A selects all   ·   "+Clock(cut.cues[selected].start)+" – "+Clock(cut.cues[selected].end);
+  if(High>Low)hint=(High-Low+1)+" selected   ·   Tracks "+(Low+1)+"–"+(High+1)+"   ·   Longest "+Clock(Longest(cut))+"   ·   Drag edges for equal lengths   ·   Esc clears";
+  LabelAt(g,status==""?hint:status,U(14),ClientSize.Height-U(27),ClientSize.Width-U(28),status==""?Theme.Current.Muted:mint);
+ }
+ Point Map(Point p){return new Point((int)Limit((p.X-view.X)*(double)movie.w/view.Width,0,movie.w-1),(int)Limit((p.Y-view.Y)*(double)movie.h/view.Height,0,movie.h-1));}
+ void Add(){
+  SaveState();
+  double at=Limit(time,0,movie.duration-MinLen);
+  cut.cues.Add(new Cue{art=draft,start=at,end=Math.Min(movie.duration,at+3)});
+  selected=rangeAnchor=cut.cues.Count-1;firstRow=Math.Max(0,selected-Rows+1);draft=null;RefreshUi();
+ }
+ void CommitText(){
+  if(text==null)return;
+  draft.text=text.Text;text.Dispose();text=null;
+  if(String.IsNullOrWhiteSpace(draft.text))draft=null;else Add();
+ }
+ double Longest(Cut source){
+  double length=0;
+  for(int i=Low;i<=High;i++)length=Math.Max(length,source.cues[i].end-source.cues[i].start);
+  return length;
+ }
+ void ResizeGroup(Cut source,double seconds,bool leftEdge){
+  seconds=Limit(seconds,MinLen,movie.duration);
+  for(int i=Low;i<=High;i++){
+   var before=source.cues[i];var cue=cut.cues[i];
+   // Keep the opposite edge fixed unless the video boundary prevents it.
+   cue.start=Limit(leftEdge?before.end-seconds:before.start,0,movie.duration-seconds);
+   cue.end=cue.start+seconds;
+  }
+ }
+ void MatchLongest(){
+  if(High<=Low)return;
+  SaveState();ResizeGroup(undo.Peek(),Longest(undo.Peek()),false);RefreshUi();
+ }
+ bool OnDivider(int y){return y>=Y-U(24)&&y<Y;}
+ protected override void OnMouseDown(MouseEventArgs e){
+  PointerDown(e,(ModifierKeys&Keys.Shift)!=0);
+ }
+ void PointerDown(MouseEventArgs e,bool extend){
+  if(busy||e.Button!=MouseButtons.Left)return;
+  CommitText();ActiveControl=null;
+  if(OnDivider(e.Y)){
+   splitting=true;gripOffset=e.Y-Y;Capture=true;Cursor=Cursors.SizeNS;Invalidate();return;
+  }
+  if(e.Y>=Y+U(48)){
+   if(e.Y>=ScrollY-U(4))return;
+   Stop();
+   if(e.Y<Y+U(74)){drag=0;Capture=true;Jump(When(e.X));return;}
+   bool trim=e.Y<Y+U(99);
+   if(!trim){
+    int i=firstRow+(e.Y-Y-U(99))/RowHeight;
+    if(i>=cut.cues.Count||i>=firstRow+Rows)return;
+    if(extend){SelectRow(i,true);return;}
+    dragRow=i;
+    if(!Chosen(i)||e.X<X-U(6))SelectRow(i,false);
+   }
+   oldStart=trim?cut.left:cut.cues[dragRow].start;oldEnd=trim?cut.right:cut.cues[dragRow].end;
+   if(e.X<X-U(6)||oldEnd<=origin||oldStart>=origin+Duration){Jump(oldStart);return;}
+   int dl=Math.Abs(e.X-At(oldStart)),dr=Math.Abs(e.X-At(oldEnd));
+   if(Math.Min(dl,dr)<=U(9))drag=dl<dr?1:2;
+   else if(e.X>At(oldStart)&&e.X<At(oldEnd))drag=3;
+   else{if(!trim)SelectRow(dragRow,false);Jump(When(e.X));return;}
+   if(trim)drag+=3;anchor=When(e.X);downX=e.X;moved=false;Capture=true;return;
+  }
+  if(!view.Contains(e.Location)||frame==null)return;
+  Stop();
+  draft=new Stroke{tool=(Mark)mode,width=width,color=color};draft.points.Add(Map(e.Location));
+  if(mode==(int)Mark.Text){
+   text=new TextBox{Location=new Point(Math.Min(e.X,ClientSize.Width-U(215)),e.Y),Width=U(200),Font=Font};
+   Controls.Add(text);text.Focus();
+  }else Capture=true;
+ }
+ protected override void OnMouseMove(MouseEventArgs e){
+  if(busy)return;
+  if(splitting){
+   fraction=Limit(1-(e.Y-gripOffset)/(double)ClientSize.Height,U(213)/(double)ClientSize.Height,1-U(176)/(double)ClientSize.Height);
+   LayoutVideo();return;
+  }
+  Cursor=OnDivider(e.Y)?Cursors.SizeNS:view.Contains(e.Location)?Cursors.Cross:Cursors.Default;
+  if(drag==0){Jump(When(e.X));return;}
+  if(drag>0){
+   if(!moved){
+    if(Math.Abs(e.X-downX)<Math.Max(2,U(3)))return;
+    moved=true;SaveState();
+   }
+   double t=When(e.X),a=oldStart,b=oldEnd;
+   int type=(drag-1)%3;
+   if(drag<4){
+    var initial=undo.Peek().cues;
+    double delta=t-anchor;
+    if(type==2){
+     for(int i=Low;i<=High;i++)delta=Limit(delta,-initial[i].start,movie.duration-initial[i].end);
+     for(int i=Low;i<=High;i++){
+      cut.cues[i].start=initial[i].start+delta;
+      cut.cues[i].end=initial[i].end+delta;
+     }
+    }else if(High>Low){
+     ResizeGroup(undo.Peek(),Longest(undo.Peek())+(type==0?-delta:delta),type==0);
+    }else{
+     if(type==0)cut.cues[selected].start=Limit(oldStart+delta,0,oldEnd-MinLen);
+     else cut.cues[selected].end=Limit(oldEnd+delta,oldStart+MinLen,movie.duration);
+    }
+    a=cut.cues[dragRow].start;b=cut.cues[dragRow].end;
+   }else{
+   if(type==0)a=Limit(t,0,b-MinLen);
+   if(type==1)b=Limit(t,a+MinLen,movie.duration);
+   if(type==2){a=Limit(oldStart+t-anchor,0,movie.duration-(oldEnd-oldStart));b=a+(oldEnd-oldStart);}
+    cut.left=a;cut.right=b;
+   }
+   Jump(type==1?Math.Max(a,b-.04):a);return;
+  }
+  if(draft==null||text!=null)return;
+  var pts=draft.points;Point q=Map(e.Location);
+  if(q==pts.Last())return;
+  if(mode>1&&pts.Count==2)pts[1]=q;else pts.Add(q);Invalidate(view);
+ }
+ protected override void OnMouseUp(MouseEventArgs e){
+  if(busy||e.Button!=MouseButtons.Left)return;
+  if(splitting){splitting=false;Capture=false;RefreshUi();return;}
+  if(drag>0&&drag<4&&!moved)SelectRow(dragRow,false);
+  if(draft!=null&&text==null){
+   OnMouseMove(e);var r=draft.Bounds;
+   if(mode<=1||mode==2&&draft.points.Count>1||r.Width>1&&r.Height>1)Add();else draft=null;
+  }
+  drag=-1;Capture=false;RefreshUi();
+ }
+ protected override void OnMouseWheel(MouseEventArgs e){
+  if(busy||splitting||drag>=0||draft!=null)return;
+  if((ModifierKeys&Keys.Control)!=0)ZoomTo(zoom*(e.Delta>0?2:.5),e.Y>Y?When(e.X):time);
+  else if((ModifierKeys&Keys.Shift)!=0)Pan(origin-e.Delta*Duration/1200);
+  else{firstRow-=Math.Sign(e.Delta)*Math.Max(1,Math.Abs(e.Delta)/120);RefreshUi();}
+ }
+ protected override void OnMouseCaptureChanged(EventArgs e){
+  base.OnMouseCaptureChanged(e);
+  if(!Capture){splitting=false;drag=-1;}
+ }
+ protected override bool ProcessCmdKey(ref Message msg,Keys key){
+  if(busy)return true;
+  if(key==Keys.Escape){
+   if(text!=null){text.Dispose();text=null;}
+   draft=null;drag=-1;splitting=false;Capture=false;Stop();SelectRow(-1,false);return true;
+  }
+  if(text!=null){
+   if(key==Keys.Enter){CommitText();return true;}
+   return base.ProcessCmdKey(ref msg,key);
+  }
+  if(drag>=0||draft!=null||splitting)return true;
+  if(key==(Keys.Control|Keys.A)&&cut.cues.Count>0){rangeAnchor=0;SelectRow(cut.cues.Count-1,true);return true;}
+  if(key==Keys.Space){Toggle();return true;}
+  if(key==Keys.Left||key==Keys.Right){Jump(time+(key==Keys.Left?-.1:.1));return true;}
+  if(key==Keys.Delete){Remove();return true;}
+  if(key==(Keys.Control|Keys.Z)){History(undo,redo);return true;}
+  if(key==(Keys.Control|Keys.Y)){History(redo,undo);return true;}
+  if(key==(Keys.Control|Keys.S)){Stop();Export();return true;}
+  if(key>=Keys.D1&&key<=Keys.D8){Choose(key-Keys.D1);return true;}
+  return base.ProcessCmdKey(ref msg,key);
+ }
+ async void Export(){
+  if(busy)return;
+  busy=true;status="Exporting MP4…   Your original file stays unchanged.";
+  foreach(Control c in Controls)c.Enabled=false;Invalidate();
+  try{
+   string path=await Task.Run(()=>movie.Export(cut,folder,true));
+   dirty=false;status="Saved   ·   "+Path.GetFileName(path);saved(path);
+  }catch(Exception ex){status="Export failed";MessageBox.Show(this,ex.Message,"cptr export");}
+  finally{busy=false;foreach(Control c in Controls)c.Enabled=true;ZoomTo(zoom,time);RefreshUi();}
+ }
+ protected override void OnFormClosing(FormClosingEventArgs e){
+  if(e.CloseReason==CloseReason.UserClosing&&(busy||((dirty||text!=null)&&MessageBox.Show(this,"Close without exporting your latest edits?","cptr",MessageBoxButtons.YesNo)!=DialogResult.Yes))){e.Cancel=true;return;}
+  closing=true;Stop();seek.Dispose();if(frame!=null){frame.Dispose();frame=null;}base.OnFormClosing(e);
+ }
+}

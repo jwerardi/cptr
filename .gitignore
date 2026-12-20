@@ -1,0 +1,27 @@
+# Only source, tests and release instructions belong in this repository.
+/*
+!/.gitignore
+!/.gitattributes
+!/.github/
+!/README.md
+!/LICENSE
+!/VERSION
+!/Parity.md
+!/Source/
+!/Tests/
+!/macOS/
+!/scripts/
+!/docs/
+**/build/
+**/dist/
+**/.DS_Store
+**/*.exe
+**/*.pfx
+**/*.p12
+**/*.key
+**/.env*
+**/*.app/
+**/*.zip
+**/*.mp4
+**/*.mov
+**/*.user
