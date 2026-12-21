@@ -453,7 +453,7 @@ sealed class VideoEditor:Form {
   if(selected>=0)hint="Shift-click to select a range   ·   Ctrl+A selects all   ·   "+Clock(cut.cues[selected].start)+" – "+Clock(cut.cues[selected].end);
   if(High>Low)hint=(High-Low+1)+" selected   ·   Tracks "+(Low+1)+"–"+(High+1)+"   ·   Longest "+Clock(Longest(cut))+"   ·   Drag edges for equal lengths   ·   Esc clears";
   if(mode==StickerMode&&High<=Low)hint="Stickers   ·   Click to place   ·   Drag from center to size   ·   S to choose another";
-  if(preview!=null||selected>=0&&Low==High)hint="Shift-drag to move   ·   Ctrl-drag to resize   ·   Alt-click behind   ·   Shift-click tracks to select a range";
+  if(preview!=null||selected>=0&&Low==High)hint="Drag to move   ·   Ctrl-drag to resize   ·   Alt-click behind   ·   Shift-click tracks to select a range";
   LabelAt(g,status==""?hint:status,U(14),ClientSize.Height-U(27),ClientSize.Width-U(28),status==""?Theme.Current.Muted:mint);
  }
  Point Map(Point p){return new Point((int)Limit((p.X-view.X)*(double)movie.w/view.Width,0,movie.w-1),(int)Limit((p.Y-view.Y)*(double)movie.h/view.Height,0,movie.h-1));}
@@ -527,7 +527,7 @@ sealed class VideoEditor:Form {
   int hit=ElementDrag.Pick(cues.Select(c=>c.art).ToList(),at,(int)Math.Ceiling(5/ViewScale),current,modified,(keys&Keys.Alt)!=0);
   if(hit>=0){
    var cue=cues[hit];
-   manipulation=new ElementDrag(cue.art,cut.cues.IndexOf(cue),at,new Size(movie.w,movie.h),keys);
+   manipulation=new ElementDrag(cue.art,cut.cues.IndexOf(cue),at,new Size(movie.w,movie.h),keys,ViewScale);
    preview=cue.art;Cursor=manipulation.Cursor;Capture=true;Invalidate(view);return;
   }
   SelectRow(-1,false);
@@ -544,12 +544,7 @@ sealed class VideoEditor:Form {
  protected override void OnMouseMove(MouseEventArgs e){
   if(busy)return;
   if(manipulation!=null){
-   var at=Map(e.Location);
-   if(manipulation.Drawing(at,(int)Math.Ceiling(4/ViewScale))){
-    var start=manipulation.start;EndManipulation();SelectRow(-1,false);
-    if(mode==(int)Mark.Text)Capture=false;
-    BeginStroke(start);
-   }else{preview=manipulation.Preview(at);Invalidate(view);return;}
+   preview=manipulation.Preview(Map(e.Location));Invalidate(view);return;
   }
   if(splitting){
    fraction=Limit(1-(e.Y-gripOffset)/(double)ClientSize.Height,U(213)/(double)ClientSize.Height,1-U(176)/(double)ClientSize.Height);
@@ -597,9 +592,7 @@ sealed class VideoEditor:Form {
   if(busy||e.Button!=MouseButtons.Left)return;
   if(manipulation!=null){
    OnMouseMove(e);
-   if(manipulation!=null){
-    FocusCue(manipulation.index,preview);EndManipulation();Capture=false;Invalidate();return;
-   }
+   FocusCue(manipulation.index,preview);EndManipulation();Capture=false;Invalidate();return;
   }
   if(splitting){splitting=false;Capture=false;RefreshUi();return;}
   if(drag>0&&drag<4&&!moved)FocusCue(dragRow,cut.cues[dragRow].art);

@@ -41,7 +41,7 @@ Settings has separate switches for copying captures and copying edited images an
 
 Draw with Pen, Highlight, Arrow, Box, Oval or Text. Use Undo and Redo or change color and width. In a recording, seek to the desired time, draw, then select an annotation and use Set in and Set out to adjust its visibility. Save a copy exports PNG or MP4. Wait for export to finish before quitting. The app uses native Mac styling. Windows themes, crop, blur, pixelation, font selection, multitrack group editing and clip trimming are not included. Selection is live until capture. Drag outside the current selection to redraw it.
 
-Click a mark in the image or video to bring it to the front. Shift-drag to move it and Control-drag to resize it. Command-drag also resizes. Option-click the overlap to reach a covered mark. Undo and Redo include changes to position, size and drawing order. Selecting a video mark keeps its timing and annotation number. Exports omit selection outlines and flatten the marks.
+Click a mark in the image or video to bring it to the front. Drag it to move it with any tool selected. Start on empty canvas to draw something new. Shift-drag still moves the selection. Control-drag or Command-drag resizes it. Option-click the overlap to reach a covered mark. Undo and Redo include changes to position, size and drawing order. Selecting a video mark keeps its timing and annotation number. Exports omit selection outlines and flatten the marks.
 
 ## Stickers
 

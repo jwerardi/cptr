@@ -16,7 +16,7 @@ Hold **Shift + Alt** for three seconds to choose a region or the whole screen. O
 
 Pick a [sticker](docs/stickers.png) in either editor or drop in your own picture. Click to place it, or drag from the center to size it.
 
-Click a mark to bring it forward. **Shift-drag** moves it and **Ctrl-drag** resizes it. **Alt-click** reaches behind overlapping marks.
+Click a mark to bring it forward. Drag it to move it, even with a tool selected. **Ctrl-drag** resizes it. **Alt-click** reaches behind overlapping marks. Start on empty canvas to draw something new.
 
 Captures go to `Documents/cptr` and your clipboard. Edits save as a new file. Open Settings from the tray or menu bar to change shortcuts, the save folder or either clipboard option.
 

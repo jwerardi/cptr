@@ -94,24 +94,24 @@ sealed class ElementDrag {
  public readonly Stroke original;
  public readonly int index;
  public readonly Point start;
- public readonly bool resize,move;
+ public readonly bool resize;
+ readonly int threshold;
  readonly Rectangle box;
  readonly Size page;
- public ElementDrag(Stroke item,int i,Point at,Size size,Keys modifiers){
+ public ElementDrag(Stroke item,int i,Point at,Size size,Keys modifiers,float scale=1){
   original=item;index=i;start=at;box=item.Frame;page=size;
-  resize=(modifiers&Keys.Control)!=0;move=!resize&&(modifiers&Keys.Shift)!=0;
+  resize=(modifiers&Keys.Control)!=0;
+  threshold=resize||(modifiers&Keys.Shift)!=0?1:(int)Math.Ceiling(4/scale);
  }
- public Cursor Cursor{get{return resize?Cursors.SizeNWSE:move?Cursors.SizeAll:Cursors.Hand;}}
- public bool Drawing(Point at,int distance){
-  return !resize&&!move&&Math.Max(Math.Abs(at.X-start.X),Math.Abs(at.Y-start.Y))>=distance;
- }
+ public Cursor Cursor{get{return resize?Cursors.SizeNWSE:Cursors.SizeAll;}}
  static int Clamp(int delta,int min,int max){
   return Math.Max(Math.Min(0,min),Math.Min(Math.Max(0,max),delta));
  }
  public Stroke Preview(Point at){
   int dx=at.X-start.X,dy=at.Y-start.Y;
-  if(dx==0&&dy==0||!move&&!resize)return original;
-  if(move){
+  // Pointer-down on a mark owns this gesture until release, regardless of the active tool.
+  if(Math.Max(Math.Abs(dx),Math.Abs(dy))<threshold)return original;
+  if(!resize){
    dx=Clamp(dx,-box.Left,page.Width-box.Right);
    dy=Clamp(dy,-box.Top,page.Height-box.Bottom);
    return original.Offset(dx,dy);

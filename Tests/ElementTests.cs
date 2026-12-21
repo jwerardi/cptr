@@ -24,6 +24,9 @@ static class ElementTests {
     var p=new Point(r.Left+r.Width/2,r.Top+r.Height/2);
     if(tool==Mark.Pen||tool==Mark.Highlight)p=s.points[1];
     Check(ElementDrag.Pick(new[]{s},p,3,-1,false)==0,"pick "+tool);
+    var direct=new ElementDrag(s,0,p,page,Keys.None,.5f);
+    Check(direct.Preview(new Point(p.X+6,p.Y))==s,"ignore click jitter "+tool);
+    Check(direct.Preview(new Point(p.X+40,p.Y+12)).Frame.Location==new Point(r.X+40,r.Y+12),"direct drag "+tool);
     var drag=new ElementDrag(s,0,p,page,Keys.Shift);
     var moved=drag.Preview(new Point(p.X+40,p.Y+12));
     Check(moved.Frame.X==r.X+40&&moved.Frame.Y==r.Y+12&&moved.Frame.Size==r.Size,"translate "+tool);

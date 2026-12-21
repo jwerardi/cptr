@@ -73,10 +73,10 @@ extension Mark {
 struct Manipulation {
     let source: Mark
     let start: CGPoint
-    let move: Bool
+    let threshold: CGFloat
     let resize: Bool
     func changed(to point: CGPoint) -> Mark {
-        guard move || resize else { return source }
+        guard moved(to: point) else { return source }
         var next = source
         let r = source.frame, page = source.page
         var dx = point.x-start.x, dy = point.y-start.y
@@ -109,5 +109,8 @@ struct Manipulation {
         next.points = source.points.map { $0.applying(affine) }
         if source.sticker != nil { next.placed = r.applying(affine) }
         return next
+    }
+    func moved(to point: CGPoint) -> Bool {
+        max(abs(point.x-start.x), abs(point.y-start.y)) >= threshold
     }
 }

@@ -345,7 +345,7 @@ sealed class Markup:Form {
    var state=g.Save();g.SetClip(canvas);g.TranslateTransform(canvas.X,canvas.Y);g.ScaleTransform(scale,scale);draft.Draw(g);g.Restore(state);
   }
   string hint=mode==Mark.Sticker?"Click to place   ·   Drag from center to size":mode==Mark.Text?"Click to type   ·   Enter places text":mode==Mark.Crop?"Drag to crop   ·   Release to apply":"Drag to draw   ·   1–9 tools";
-  if(preview!=null||selected>=0)hint="Shift-drag to move   ·   Ctrl-drag to resize   ·   Alt-click behind";
+  if(preview!=null||selected>=0)hint="Drag to move   ·   Ctrl-drag to resize   ·   Alt-click behind";
   if(Theme.Current.Retro||Theme.Current.XP){
    var footer=new Rectangle(0,ClientSize.Height-32,ClientSize.Width,32);
    using(var brush=new SolidBrush(ink))g.FillRectangle(brush,footer);
@@ -366,7 +366,7 @@ sealed class Markup:Form {
   bool modified=(keys&(Keys.Shift|Keys.Control))!=0;
   int i=ElementDrag.Pick(doc.Items,point,(int)Math.Ceiling(5/scale),selected,modified,(keys&Keys.Alt)!=0);
   if(i>=0){
-   manipulation=new ElementDrag(doc.Items[i],i,point,doc.image.Size,keys);
+   manipulation=new ElementDrag(doc.Items[i],i,point,doc.image.Size,keys,scale);
    preview=manipulation.original;
    Cursor=manipulation.Cursor;Capture=true;Invalidate(canvas);return;
   }
@@ -400,16 +400,9 @@ sealed class Markup:Form {
  }
  protected override void OnMouseMove(MouseEventArgs e){
   if(manipulation!=null){
-   var at=Map(e.Location);
-   if(manipulation.Drawing(at,(int)Math.Ceiling(4/scale))){
-    var start=manipulation.start;EndManipulation();selected=-1;
-    if(mode==Mark.Text)Capture=false;
-    BeginStroke(start);
-   }else{
-    preview=manipulation.Preview(at);
-    if(underneath==null&&preview!=manipulation.original)underneath=doc.Compose(manipulation.index);
-    Invalidate(canvas);return;
-   }
+   preview=manipulation.Preview(Map(e.Location));
+   if(underneath==null&&preview!=manipulation.original)underneath=doc.Compose(manipulation.index);
+   Invalidate(canvas);return;
   }
   Cursor=canvas.Contains(e.Location)?(mode==Mark.Text?Cursors.IBeam:Cursors.Cross):Cursors.Default;
   if(draft==null||entry!=null)return;
@@ -421,10 +414,8 @@ sealed class Markup:Form {
  protected override void OnMouseUp(MouseEventArgs e){
   if(manipulation!=null&&e.Button==MouseButtons.Left){
    OnMouseMove(e);
-   if(manipulation!=null){
-    doc.Change(manipulation.index,preview);selected=doc.Items.Count-1;
-    EndManipulation();Capture=false;RefreshBar();return;
-   }
+   doc.Change(manipulation.index,preview);selected=doc.Items.Count-1;
+   EndManipulation();Capture=false;RefreshBar();return;
   }
   if(draft==null||entry!=null||e.Button!=MouseButtons.Left)return;
   OnMouseMove(e);var s=draft;draft=null;Capture=false;

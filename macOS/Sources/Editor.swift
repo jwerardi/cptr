@@ -289,7 +289,7 @@ struct Editor: View {
             marks[i] = mark
         }
         selected = item.id
-        notice = "Shift-drag to move · Control-drag to resize · Option-click behind"
+        notice = "Drag to move · Control-drag to resize · Option-click behind"
     }
     private func newMark(at point: CGPoint) -> Mark {
         Mark(points: [point], tool: sticker == nil ? tools[tool] : "Sticker", color: NSColor(color), width: width, text: text,
@@ -313,7 +313,7 @@ struct Editor: View {
             if target == nil { target = candidates.first { $0.hit(point, tolerance: pad) } }
             if target == nil { target = candidates.first { ($0.tool == "Box" || $0.tool == "Oval") && $0.frame.contains(point) } }
             if let target {
-                manipulation = Manipulation(source: target,start: point,move: move,resize: resize)
+                manipulation = Manipulation(source: target, start: point, threshold: (move || resize) ? 1 : 4/scale, resize: resize)
                 draft = target
             } else {
                 selected = nil
@@ -323,18 +323,12 @@ struct Editor: View {
             return
         }
         if let drag = manipulation {
-            let d = hypot(point.x-drag.start.x, point.y-drag.start.y)
-            if !drag.resize && !drag.move && d*scale >= 4 {
-                manipulation = nil
-                selected = nil
-                draft = newMark(at: drag.start)
-                draft?.points.append(point)
-            } else { draft = drag.changed(to: point) }
+            draft = drag.changed(to: point)
         } else { draft?.points.append(point) }
         if phase == 2 {
             if let draft {
                 if let drag = manipulation {
-                    focus(draft, changed: (drag.resize || drag.move) && point != drag.start)
+                    focus(draft, changed: drag.moved(to: point))
                 } else { insert(draft) }
             }
             draft = nil

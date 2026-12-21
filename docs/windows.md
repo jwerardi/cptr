@@ -29,7 +29,7 @@ Press Enter or Done to save a separate PNG with " - edited" in its name. cptr up
 
 ## Select and adjust marks
 
-Click an existing mark on the canvas to select it and bring it to the front. Alt-click the overlap to bring the backmost mark forward. Shift-drag to move, or hold Ctrl and drag a corner to resize. A plain drag still draws with the current tool. Delete removes the selected mark. Esc cancels a drag or clears selection. Ctrl+Z and Ctrl+Y undo and redo changes, including drawing order.
+Click a mark to select it and bring it to the front. Drag the mark to move it with any tool selected. Start on empty canvas to draw, even if your stroke crosses another mark. Shift-drag also moves the selection. Hold Ctrl and drag a corner to resize. Alt-click an overlap to bring the backmost mark forward. Delete removes the selected mark. Esc cancels a drag or clears selection. Ctrl+Z and Ctrl+Y undo and redo changes, including drawing order.
 
 These controls work on strokes, highlights, arrows, shapes, text, stickers, blur and pixelation. Crop changes the canvas and can be undone. The remaining marks stay editable after a crop. In video, select a mark at a time when it is visible. Moving it leaves the timeline row and timing alone.
 

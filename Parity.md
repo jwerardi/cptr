@@ -30,6 +30,8 @@ Both editors share the same 20 reactions and 10 phrases across platforms. Both i
 
 ## Selecting, moving and resizing
 
+Both editors give existing marks priority on pointer-down. Plain dragging moves a hit mark even with an active creation tool. Windows tests checked direct dragging and click jitter across mark types, text and sticker tool interactions, stamping on empty canvas, resizing, undo and exported overlap timing. The updated Mac sources passed syntax checks only.
+
 The two implementations support selection, front promotion, reaching a covered mark with Alt or Option, Shift-drag to move and Control-drag to resize. Commands operate on the current editing session. Video timing and track order are independent of drawing order. Windows tests cover each tool, overlapping marks, cropping, undo, redo, movement and resizing. Simulated editor input and exported video frames verified promotion and timing. Mac source parsing passed. Controls and rendering still need on-device verification on macOS.
 
 ## Verification for each change
