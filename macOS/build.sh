@@ -20,7 +20,7 @@ for arch in arm64 x86_64; do
 done
 exe="$app/Contents/MacOS/cptr"
 xcrun lipo -create "$stage/arm64" "$stage/x86_64" -output "$exe"
-xcrun lipo -verify_arch arm64 x86_64 "$exe"
+xcrun lipo "$exe" -verify_arch arm64 x86_64
 if [[ -n "${SIGN_IDENTITY:-}" ]]; then
   codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$app"
 else
