@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -10,6 +10,25 @@ using System.Windows.Forms;
 sealed class StickerLibrary:IDisposable {
  internal static string Folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"cptr","Stickers");
  const string Prefix="cptr.Stickers.";
+ const string Folk="cptr.Folk.";
+ public static string ActivePack="Mixed";
+ static readonly Dictionary<string,string[]> packs=ReadPacks();
+ static Dictionary<string,string[]> ReadPacks(){
+  var assembly=typeof(StickerLibrary).Assembly;
+  var result=assembly.GetManifestResourceNames()
+   .Where(n=>n.StartsWith(Folk,StringComparison.Ordinal)&&n.EndsWith(".png",StringComparison.Ordinal))
+   .GroupBy(n=>n.Substring(Folk.Length).Split('/')[0])
+   .ToDictionary(g=>g.Key,g=>g.OrderBy(n=>n,StringComparer.Ordinal).ToArray());
+  using(var reader=new StreamReader(assembly.GetManifestResourceStream(Folk+"Mixed.txt"))){
+   result["Mixed"]=reader.ReadToEnd().Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries).Select(n=>Folk+n).ToArray();
+  }
+  result["Classic"]=Pack().Take(20).ToArray();
+  return result;
+ }
+ public static string[] PackNames(){
+  return packs.Keys.OrderBy(n=>n=="Mixed"?"":n,StringComparer.Ordinal).ToArray();
+ }
+ public static string[] Reactions(string pack){return packs[pack];}
  static readonly string[] formats={".png",".jpg",".jpeg",".bmp",".gif",".tif",".tiff"};
  readonly Dictionary<string,Bitmap> selected=new Dictionary<string,Bitmap>();
  public Bitmap Current {get;private set;}
@@ -25,7 +44,7 @@ sealed class StickerLibrary:IDisposable {
   return new Rectangle(Math.Max(0,Math.Min(page.Width-w,center.X-w/2)),Math.Max(0,Math.Min(page.Height-h,center.Y-h/2)),w,h);
  }
  public static Bitmap Load(string key,int limit){
-  using(var stream=key.StartsWith(Prefix,StringComparison.Ordinal)?typeof(StickerLibrary).Assembly.GetManifestResourceStream(key):File.OpenRead(key))
+  using(var stream=key.StartsWith(Prefix,StringComparison.Ordinal)||key.StartsWith(Folk,StringComparison.Ordinal)?typeof(StickerLibrary).Assembly.GetManifestResourceStream(key):File.OpenRead(key))
   using(var source=Image.FromStream(stream,true,false)){
    if((long)source.Width*source.Height>64000000)throw new InvalidDataException("Choose an image under 64 megapixels.");
    if(source.PropertyIdList.Contains(274)){
@@ -47,6 +66,10 @@ sealed class StickerLibrary:IDisposable {
   Current=selected[key];
  }
  internal static string Caption(string key){
+  if(key.StartsWith(Folk,StringComparison.Ordinal)){
+   var parts=key.Substring(Folk.Length).Split('/');
+   return Path.GetFileNameWithoutExtension(parts[1].Substring(3)).Replace('-',' ')+" · "+parts[0];
+  }
   if(key.StartsWith(Prefix,StringComparison.Ordinal))return Path.GetFileNameWithoutExtension(key.Substring(Prefix.Length+3));
   string name=Path.GetFileNameWithoutExtension(key);
   return name.Length>33?name.Substring(33):name;
@@ -107,8 +130,12 @@ sealed class StickerPicker:Form {
   ClientSize=new Size(w,Math.Min(area.Height-64,(int)(tile*(personal?8.6:7.2))));
   var add=new Button{Text="Import…",Bounds=new Rectangle(pad,pad,tile*3/2,tile/2),Cursor=Cursors.Hand};
   theme.StyleButton(add,true);Controls.Add(add);
-  var hint=new Label{Text="Drop pictures here or on the canvas",TextAlign=ContentAlignment.MiddleCenter,Bounds=new Rectangle(add.Right+3,pad,w-add.Right-pad,tile/2)};
-  Controls.Add(hint);
+  var selector=new ComboBox{AccessibleName="Reaction pack",DropDownStyle=ComboBoxStyle.DropDownList,BackColor=theme.Field,ForeColor=theme.Text,Width=w-add.Right-2*pad,Left=add.Right+pad,MaxDropDownItems=12};
+  selector.Items.AddRange(StickerLibrary.PackNames());
+  selector.SelectedItem=StickerLibrary.ActivePack;
+  selector.Top=pad+(add.Height-selector.Height)/2;
+  Controls.Add(selector);
+  tips.SetToolTip(add,"Drop pictures here or on the canvas");
   grid.Bounds=new Rectangle(pad,add.Bottom+pad,w-2*pad,ClientSize.Height-add.Bottom-2*pad);
   Controls.Add(grid);
   add.Click+=(s,e)=>{
@@ -117,11 +144,24 @@ sealed class StickerPicker:Form {
    }
   };
   StickerLibrary.Drops(this,(paths,pt)=>{if(library.Import(this,paths))DialogResult=DialogResult.OK;});
+  selector.SelectedIndexChanged+=(s,e)=>{
+   StickerLibrary.ActivePack=(string)selector.SelectedItem;
+   RefreshPack(personal);
+  };
+  RefreshPack(personal);
+ }
+ void RefreshPack(bool personal){
   grid.SuspendLayout();
+  grid.AutoScrollPosition=Point.Empty;
+  foreach(Control control in grid.Controls)tips.SetToolTip(control,null);
+  while(grid.Controls.Count>0)grid.Controls[grid.Controls.Count-1].Dispose();
+  foreach(var image in thumbnails)image.Dispose();
+  thumbnails.Clear();
+  Section("Reactions",StickerLibrary.Reactions(StickerLibrary.ActivePack));
   if(personal)Section("My stickers",Directory.GetFiles(StickerLibrary.Folder,"*.png").OrderByDescending(File.GetLastWriteTimeUtc));
   var pack=StickerLibrary.Pack();
-  Section("Reactions",pack.Take(20));Section("Words",pack.Skip(20));
-  grid.ResumeLayout();
+  Section("Words",pack.Skip(20));
+  grid.ResumeLayout();grid.AutoScrollPosition=Point.Empty;
  }
  void Section(string title,IEnumerable<string> files){
   if(!files.Any())return;

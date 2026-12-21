@@ -22,6 +22,13 @@ using System.Reflection;
  foreach ($sticker in Get-ChildItem "$root\Stickers" -Filter '*.png') {
   $flags += "/resource:$($sticker.FullName),cptr.Stickers.$($sticker.Name)"
  }
+ # A response file keeps the sticker paths below the Windows command line limit.
+ $resources = Get-ChildItem "$root\Stickers\Packs" -Recurse -File | ForEach-Object {
+  $name = $_.FullName.Substring("$root\Stickers\Packs\".Length).Replace('\','/')
+  '/resource:"' + $_.FullName + '","cptr.Folk.' + $name + '"'
+ }
+ $resources | Set-Content "$stage\packs.rsp" -Encoding UTF8
+ $flags += "@$stage\packs.rsp"
  & $compiler @flags /target:exe /main:RecentEditTests "/out:$stage\Tests.exe" @sources "$root\Tests\RecentEditTests.cs" "$root\Tests\StickerTests.cs" "$root\Tests\ElementTests.cs"
  if ($LASTEXITCODE) {throw 'Test compilation failed'}
  & "$stage\Tests.exe"

@@ -44,6 +44,14 @@ class RecentEditTests {
    Check(Prefs.Load().Parse()[6]==(69<<8|3),"custom binding");
    p.KeysText[6]="";p.Save();
    Check(Prefs.Load().Parse()[6]==0,"disabled");
+   Check(p.DelaySeconds==3&&p.Parse()[7]==(52<<8|7)&&p.Parse()[8]==(53<<8|7),"delayed defaults");
+   p.DelaySeconds=5;p.KeysText[7]="Ctrl+F9";p.KeysText[8]="";p.Save();
+   p=Prefs.Load();
+   Check(p.DelaySeconds==5&&p.Seconds==3&&p.KeysText[7]=="Ctrl+F9"&&p.Parse()[8]==0,"independent delay and bindings");
+   legacy[3]="Alt+Shift+Control+4";
+   File.WriteAllLines(Prefs.FileName,legacy);
+   p=Prefs.Load();
+   Check(p.Parse()[7]==0&&p.Parse()[1]==(52<<8|7)&&p.Parse()[8]!=0,"existing delay conflict");
    legacy[3]="Alt+Shift+E";
    File.WriteAllLines(Prefs.FileName,legacy);
    p=Prefs.Load();

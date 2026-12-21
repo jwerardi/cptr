@@ -5,9 +5,25 @@ import UniformTypeIdentifiers
 enum Stickers {
     static let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("cptr/Stickers", isDirectory: true)
-    static var builtins: [URL] {
-        (Bundle.main.urls(forResourcesWithExtension: "png", subdirectory: "Stickers") ?? [])
-            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+    static let base = Bundle.main.resourceURL!.appendingPathComponent("Stickers", isDirectory: true)
+    private static func files(_ dir: URL) -> [URL] {
+        (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+    }
+    private static func pictures(_ dir: URL) -> [URL] {
+        files(dir).filter { $0.pathExtension == "png" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+    static let builtins = pictures(base)
+    static let packs = base.appendingPathComponent("Packs", isDirectory: true)
+    static let names = ["Mixed"] + files(packs).filter { $0.hasDirectoryPath }.map(\.lastPathComponent).sorted() + ["Classic"]
+    @MainActor static var active = "Mixed"
+    static func reactions(_ name: String) -> [URL] {
+        if name == "Classic" { return Array(builtins.prefix(20)) }
+        if name == "Mixed" {
+            guard let list = try? String(contentsOf: packs.appendingPathComponent("Mixed.txt"), encoding: .utf8)
+            else { return Array(builtins.prefix(20)) }
+            return list.split(whereSeparator: { $0.isNewline }).map { packs.appendingPathComponent(String($0)) }
+        }
+        return pictures(packs.appendingPathComponent(name, isDirectory: true))
     }
     static var personal: [URL] {
         let urls = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.creationDateKey])) ?? []
@@ -51,7 +67,7 @@ struct StickerPicker: View {
     let choose: (NSImage) -> Void
     @State private var problem = ""
     private let personal = Stickers.personal
-    private let pack = Stickers.builtins
+    @State private var selected = Stickers.active
 
     private func add(_ urls: [URL]) {
         do { choose(try Stickers.store(urls)) } catch { problem = "Couldn’t import that picture. Try a PNG or JPEG." }
@@ -83,16 +99,19 @@ struct StickerPicker: View {
                     panel.allowsMultipleSelection = true
                     if panel.runModal() == .OK { add(panel.urls) }
                 }
-                Text("Drop pictures here or on the canvas").foregroundStyle(.secondary)
+                .help("Drop pictures here or on the canvas")
+                Picker("Reaction pack", selection: $selected) {
+                    ForEach(Stickers.names, id: \.self) { name in Text(name).tag(name) }
+                }.labelsHidden().onChange(of: selected) { _, name in Stickers.active = name }
             }
             if !problem.isEmpty { Text(problem).foregroundStyle(.red) }
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
+                    section("Reactions", Stickers.reactions(selected))
                     section("My stickers", personal)
-                    section("Reactions", Array(pack.prefix(20)))
-                    section("Words", Array(pack.dropFirst(20)))
+                    section("Words", Array(Stickers.builtins.dropFirst(20)))
                 }
-            }
+            }.id(selected)
         }.padding().frame(width: 464, height: 620)
             .dropDestination(for: URL.self) { urls, _ in add(urls); return true }
     }

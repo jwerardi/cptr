@@ -39,9 +39,9 @@ Run `bash scripts/source.sh` to zip the committed source. It uses Git's tracked 
 
 ## Cut a release
 
-1. Set VERSION to the next three-part number, such as `0.1.0`. Commit and push main. Wait for both builds to pass.
+1. Set VERSION to the next three-part number, such as `0.4.0`. Commit and push main. Wait for both builds to pass.
 2. Run `bash scripts/release.sh` to check the tag locally. Run `bash scripts/release.sh --push` when ready. This tags the commit at origin/main.
-3. Open the draft under GitHub Releases. The tag must match VERSION. Both builds must finish and their SHA-256 checksums must pass before the draft is created. If the tag push failed after local tag creation, retry with `git push origin v0.1.0` using your actual tag.
+3. Open the draft under GitHub Releases. The tag must match VERSION. Both builds must finish and their SHA-256 checksums must pass before the draft is created. If the tag push failed after local tag creation, retry with `git push origin v0.4.0` using your actual tag.
 4. On clean machines test the exact downloads. Check first launch, permissions, the four capture modes, Stop, double E, exports, paste, saved settings, and quitting. Check video setup on a Windows account without FFmpeg. Follow the Mac test list too.
 5. For a public signed build, use the signing steps below and replace the draft assets and checksums. Describe the changes, identify any preview limitations, then click **Publish release**. Keep one download per platform plus SHA256SUMS.
 

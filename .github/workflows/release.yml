@@ -55,5 +55,5 @@ jobs:
           sha256sum --check SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
             --verify-tag --draft --title "cptr $GITHUB_REF_NAME" \
-            --notes "Windows x64: download cptr.exe. Video uses FFmpeg. macOS 15+: download cptr-macOS.zip. These preview builds are unsigned on Windows and ad hoc signed on Mac. See the README before installing." \
+            --notes "Windows x64: download cptr.exe. Video uses FFmpeg. macOS 15+: download cptr-macOS.zip. These preview builds are unsigned on Windows and ad hoc signed on Mac. See docs/windows.md or macOS/README.md for setup instructions." \
             cptr.exe cptr-macOS.zip SHA256SUMS

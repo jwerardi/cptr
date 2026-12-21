@@ -1,4 +1,4 @@
-﻿# cptr for macOS · developer preview
+# cptr for macOS · developer preview
 
 This is a Swift source package for macOS 15 or later. It has been syntax checked on Windows. It has yet to be compiled, signed or run on a Mac.
 
@@ -28,24 +28,32 @@ The shortcut filter runs in this process. It checks key codes and modifier flags
 | Hold ⇧⌥ for 3 seconds | Capture bar |
 | ⇧⌥4 | Region screenshot or stop |
 | ⇧⌥5 | Region recording |
+| ⌃⇧⌥4 | Delayed region screenshot |
+| ⌃⇧⌥5 | Delayed region recording |
 | ⇧⌥S | Stop |
 | Esc | Cancel selection |
 | Hold ⇧⌥ and tap E twice | Edit the latest capture within one minute of saving |
 | P twice after saving | Open the last capture in Markup within five seconds |
 
+For either delayed shortcut, select the region first. Capture starts after three seconds. You can set **Capture delay** to 1–60 seconds in Settings. Press Esc during the countdown to cancel.
+
 The Option bindings and duration can be changed. For 60 seconds after saving a screenshot or recording, hold Shift+Option and tap E twice within 600 ms. Typing or switching apps before the pair is fine. The last capture opens in its editor, or the existing window returns to the front. Edited exports do not replace the target. Customize or clear Edit last (double-tap) in Settings. An existing conflicting binding keeps priority on upgrade. To open Markup, press plain P twice within 600 ms during the first five seconds after capture. A single P during that interval is consumed. Another key cancels the gesture. Edit last capture is also in the menu. Saved originals stay in ~/Documents/cptr unless changed. The clipboard receives an image or an MP4 file reference. Screen recordings are silent H.264 at up to 30 fps, limited to 3840 pixels on the longest side.
 
 Settings has separate switches for copying captures and copying edited images and videos. New installations enable both. Existing installations inherit the old copy preference for both switches. Allow notifications when prompted, then click a save notification to reveal its file in Finder. Saving and copying work even when notifications are disabled.
 
+## Recording overlays
+
+In Settings under Captures, **Overlay appearance** defaults to System. Choose cptr, Classic 95, Midnight 95, Terminal 95, Amethyst 95, Reel, Vesper, Porcelain or Windows XP to restyle the capture bar, countdown and recording controls. Changes apply immediately. The recording bar shows elapsed time and changes to Saving when you stop.
+
 ## Markup
 
-Draw with Pen, Highlight, Arrow, Box, Oval or Text. Use Undo and Redo or change color and width. In a recording, seek to the desired time, draw, then select an annotation and use Set in and Set out to adjust its visibility. Save a copy exports PNG or MP4. Wait for export to finish before quitting. The app uses native Mac styling. Windows themes, crop, blur, pixelation, font selection, multitrack group editing and clip trimming are not included. Selection is live until capture. Drag outside the current selection to redraw it.
+Draw with Pen, Highlight, Arrow, Box, Oval or Text. Use Undo and Redo or change color and width. In a recording, seek to the desired time, draw, then select an annotation and use Set in and Set out to adjust its visibility. Shift-click a second annotation row to select a range. Drag a selected bar to move the group while the playhead and preview follow the point you grabbed. Save a copy exports PNG or MP4. Wait for export to finish before quitting. The editor uses native Mac styling. Crop, blur, pixelation, font selection, group resizing and clip trimming are not included. Selection is live until capture. Drag outside the current selection to redraw it.
 
 Click a mark in the image or video to bring it to the front. Drag it to move it with any tool selected. Start on empty canvas to draw something new. Shift-drag still moves the selection. Control-drag or Command-drag resizes it. Option-click the overlap to reach a covered mark. Undo and Redo include changes to position, size and drawing order. Selecting a video mark keeps its timing and annotation number. Exports omit selection outlines and flatten the marks.
 
 ## Stickers
 
-Choose **Stickers** in either editor. Pick a [reaction or phrase](../docs/stickers.png), click to place it or drag from the center to size it. In video, adjust visibility with Set in and Set out.
+Choose **Stickers** in either editor. Pick a [reaction](../docs/emoji-packs.png) or scroll to **Words** for ten [WordArt stickers](../docs/wordart.png). Click to place one or drag from the center to size it. In video, adjust visibility with Set in and Set out.
 
 Use **Import** or drop pictures into the picker. Dropping onto the canvas also places the first picture immediately. Imports are static PNG copies up to 1024 pixels on the long edge. Remove unwanted copies from `~/Library/Application Support/cptr/Stickers` and reopen the picker.
 

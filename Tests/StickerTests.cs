@@ -10,6 +10,18 @@ static class StickerTests {
   foreach(string name in pack)using(var b=StickerLibrary.Load(name,96)){
    Check(b.GetPixel(0,0).A==0&&Math.Max(b.Width,b.Height)==96);
   }
+  var names=StickerLibrary.PackNames();
+  Check(names.Length==20&&names[0]=="Mixed"&&StickerLibrary.Reactions("Classic").Length==20);
+  var mixed=StickerLibrary.Reactions("Mixed");
+  Check(mixed.Length==25&&mixed.Select(n=>n.Split('/')[0]).Distinct().Count()==18);
+  foreach(var group in names.Skip(1).Where(n=>n!="Classic")){
+   var keys=StickerLibrary.Reactions(group);
+   Check(keys.Length==25&&keys.Select(System.IO.Path.GetFileName).SequenceEqual(mixed.Select(System.IO.Path.GetFileName)));
+   foreach(var key in keys)using(var image=StickerLibrary.Load(key,48)){
+    Check(image.Width==48&&image.Height==48&&image.GetPixel(0,0).A==0&&image.GetPixel(24,24).A==255);
+   }
+  }
+  foreach(var key in mixed)Check(names.Any(n=>StickerLibrary.Reactions(n).Contains(key)&&n!="Mixed"));
   using(var lib=new StickerLibrary()){
    lib.Select(pack.First(n=>n.Contains("-Heart.")));
    var page=new Size(400,200);

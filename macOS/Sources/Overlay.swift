@@ -11,6 +11,7 @@ final class CapturePanel: NSPanel {
 }
 
 struct CaptureBar: View {
+    @AppStorage("overlayAppearance") private var appearance = "System"
     @State var mode: Action
     let quick: Bool
     let size: CGSize
@@ -22,6 +23,7 @@ struct CaptureBar: View {
     @State private var moving = false
 
     var body: some View {
+        let theme = OverlayTheme(appearance)
         ZStack(alignment: .bottom) {
             Canvas { ctx, bounds in
                 let full = CGRect(origin: .zero, size: bounds)
@@ -57,7 +59,7 @@ struct CaptureBar: View {
             if quick {
                 if original == nil {
                     Text("Drag to \(mode.movie ? "record" : "capture") a region    ·    Esc to cancel")
-                        .padding(12).background(.regularMaterial, in: Capsule()).padding(.bottom, 60).allowsHitTesting(false)
+                        .foregroundStyle(theme.text).padding(12).background(theme.background).padding(.bottom, 60).allowsHitTesting(false)
                 }
             } else {
                 HStack(spacing: 9) {
@@ -66,19 +68,22 @@ struct CaptureBar: View {
                     ForEach(Action.modes) { item in
                         Button { mode = item } label: {
                             Image(systemName: item.symbol).frame(width: 44, height: 38)
-                                .background(mode == item ? Color.accentColor : Color.clear, in: RoundedRectangle(cornerRadius: 8))
-                                .foregroundStyle(mode == item ? Color.white : Color.primary)
+                                .background(mode == item ? theme.accent : Color.clear, in: RoundedRectangle(cornerRadius: theme.radius/2))
+                                .overlay { if theme.retro { Bevel(inset: mode == item) } }
+                                .foregroundStyle(mode == item ? theme.onAccent : theme.text)
                         }.help(item.name)
                     }
                     Divider()
                     Button(action: settings) { Image(systemName: "gearshape") }.help("Settings")
                     Button(action: commit) {
                         Label(mode.movie ? "Record" : "Capture", systemImage: mode.movie ? "record.circle" : "camera")
-                            .font(.headline).padding(11).background(.tint, in: Capsule()).foregroundColor(.white)
+                            .font(.headline).padding(11).background(theme.xp ? theme.stop : theme.accent, in: RoundedRectangle(cornerRadius: theme.radius/2))
+                            .foregroundStyle(theme.stopText)
+                            .overlay { if theme.retro { Bevel() } }
                     }.disabled(!valid).keyboardShortcut(.defaultAction)
                 }
                 .buttonStyle(.plain).font(.title2).padding(12).frame(height: 66)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+                .foregroundStyle(theme.text).background(theme.background)
                 .shadow(radius: 12).padding(.bottom, 42)
             }
         }.frame(width: size.width, height: size.height)
@@ -89,15 +94,34 @@ struct CaptureBar: View {
     }
 }
 
-struct StopBar: View {
+final class RecordingStatus: ObservableObject {
     let start = Date()
+    @Published var ended: Date?
+}
+
+struct StopBar: View {
+    @AppStorage("overlayAppearance") private var appearance = "System"
+    @ObservedObject var status: RecordingStatus
     let stop: () -> Void
     var body: some View {
-        HStack(spacing: 14) {
-            Image(systemName: "record.circle.fill").foregroundStyle(.red)
-            Text(start, style: .timer).monospacedDigit().frame(width: 76)
-            Button(action: stop) { Label("Stop", systemImage: "stop.fill") }
-                .buttonStyle(.borderedProminent).tint(.red)
-        }.padding(12).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        let theme = OverlayTheme(appearance)
+        let saving = status.ended != nil
+        HStack(spacing: 8) {
+            Label(saving ? "END" : "REC", systemImage: saving ? "checkmark" : "record.circle.fill")
+                .foregroundStyle(theme.badgeText).frame(width: 76, height: 40)
+                .background(theme.badge, in: RoundedRectangle(cornerRadius: theme.radius/2))
+            TimelineView(.periodic(from: status.start, by: 1)) { tick in
+                let seconds = max(0, Int((status.ended ?? tick.date).timeIntervalSince(status.start)))
+                Text(String(format: "%02d:%02d:%02d", seconds/3600, seconds/60%60, seconds%60))
+                    .monospacedDigit().frame(width: 96, height: 40).foregroundStyle(theme.text)
+                    .overlay { if theme.retro { Bevel(inset: true) } }
+            }
+            Button(action: stop) {
+                Label(saving ? "Saving…" : "Stop", systemImage: saving ? "hourglass" : "stop.fill")
+                    .frame(width: 110, height: 40).foregroundStyle(theme.stopText)
+                    .background(theme.stop, in: RoundedRectangle(cornerRadius: theme.radius/2))
+                    .overlay { if theme.retro { Bevel() } }
+            }.buttonStyle(.plain).disabled(saving)
+        }.font(.headline).padding(9).background(theme.background)
     }
 }

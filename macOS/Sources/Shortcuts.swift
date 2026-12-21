@@ -3,10 +3,10 @@ import Combine
 import ApplicationServices
 
 enum Action: Int, CaseIterable, Identifiable {
-    case toolbar, photoArea, photoScreen, movieArea, movieScreen, stop, editLast
+    case toolbar, photoArea, photoScreen, movieArea, movieScreen, stop, editLast, delayedPhoto, delayedMovie
     var id: Int { rawValue }
-    var name: String { ["Capture bar", "Capture region", "Capture display", "Record region", "Record display", "Stop recording", "Edit last (double-tap)"][id] }
-    var symbol: String { ["rectangle.3.group", "viewfinder", "display", "video", "video.fill", "stop.fill", "pencil"][id] }
+    var name: String { ["Capture bar", "Capture region", "Capture display", "Record region", "Record display", "Stop recording", "Edit last (double-tap)", "Delayed screenshot", "Delayed recording"][id] }
+    var symbol: String { ["rectangle.3.group", "viewfinder", "display", "video", "video.fill", "stop.fill", "pencil", "timer", "timer"][id] }
     var movie: Bool { self == .movieArea || self == .movieScreen }
     var region: Bool { self == .movieArea || self == .photoArea }
     static let modes: [Action] = [.photoArea, .photoScreen, .movieArea, .movieScreen]
@@ -18,11 +18,14 @@ struct ShortcutBinding: Codable, Equatable {
     let label: String
     static let mask: CGEventFlags = [.maskCommand, .maskAlternate, .maskShift, .maskControl]
     static let shiftOption = CGEventFlags.maskShift.union(.maskAlternate).rawValue
+    static let delayedMods = shiftOption | CGEventFlags.maskControl.rawValue
     static let defaults: [ShortcutBinding?] = [ShortcutBinding(key: -1, mods: shiftOption, label: "⇧⌥"),
                            ShortcutBinding(key: 21, mods: shiftOption, label: "⇧⌥4"), nil,
                            ShortcutBinding(key: 23, mods: shiftOption, label: "⇧⌥5"), nil,
                            ShortcutBinding(key: 1, mods: shiftOption, label: "⇧⌥S"),
-                           ShortcutBinding(key: 14, mods: shiftOption, label: "⇧⌥E")]
+                           ShortcutBinding(key: 14, mods: shiftOption, label: "⇧⌥E"),
+                           ShortcutBinding(key: 21, mods: delayedMods, label: "⌃⇧⌥4"),
+                           ShortcutBinding(key: 23, mods: delayedMods, label: "⌃⇧⌥5")]
     static func native(_ key: Int, _ mods: UInt64) -> Action? {
         let normal: CGEventFlags = [.maskShift, .maskCommand]
         guard mods == normal.rawValue || mods == normal.union(.maskControl).rawValue else { return nil }
@@ -60,24 +63,29 @@ final class Shortcuts: ObservableObject {
     var canEdit: () -> Bool = { false }
     var run: (Action, Bool) -> Void = { _,_ in }
     var edit: () -> Void = {}
+    var cancelDelay: (() -> Void)?
     var ready: () -> Bool = { false }
 
     init() {
         if let data = UserDefaults.standard.data(forKey: "bindings"),
            let saved = try? JSONDecoder().decode([ShortcutBinding?].self, from: data),
-           saved.count == Action.allCases.count || saved.count == Action.editLast.id {
+           (Action.editLast.id...Action.allCases.count).contains(saved.count) {
             let i = Action.editLast.id
             let used = saved.prefix(i).contains { $0?.key == 14 && $0?.mods == ShortcutBinding.shiftOption }
+            var updated = saved
             if saved.count == i {
-                bindings = saved + [used ? nil : ShortcutBinding.defaults[i]]
+                updated.append(used ? nil : ShortcutBinding.defaults[i])
             } else {
-                var updated = saved
                 if !used && UserDefaults.standard.integer(forKey: "editBindingVersion") < 2 &&
                     saved[i]?.key == 35 && saved[i]?.mods == ShortcutBinding.shiftOption {
                     updated[i] = ShortcutBinding.defaults[i]
                 }
-                bindings = updated
             }
+            for candidate in ShortcutBinding.defaults.dropFirst(updated.count) {
+                let taken = updated.contains { $0?.key == candidate?.key && $0?.mods == candidate?.mods }
+                updated.append(taken ? nil : candidate)
+            }
+            bindings = updated
         }
     }
     func enable(prompt: Bool = false) {
@@ -145,6 +153,11 @@ final class Shortcuts: ObservableObject {
         cancelHold()
         if consumed.contains(key) { return true }
         if event.getIntegerValueField(.keyboardEventAutorepeat) != 0 { return false }
+        if key == 53, let cancelDelay {
+            cancelDelay()
+            consumed.insert(key)
+            return true
+        }
         if let action = listening {
             if key == 53 { listening = nil }
             else if key == 51 { bindings[action.id] = nil; listening = nil }

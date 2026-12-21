@@ -8,6 +8,7 @@ import AppKit
     private var panel: CapturePanel?
     private var session: Session?
     private var recording = false
+    private var recordingStatus: RecordingStatus?
     private var streamStarted = false
     private var finishing = false
     private var quitting = false
@@ -16,7 +17,7 @@ import AppKit
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let prefs = UserDefaults.standard
-        prefs.register(defaults: ["copy":true,"seconds":3])
+        prefs.register(defaults: ["copy":true,"seconds":3,"delaySeconds":3])
         if prefs.object(forKey: "copyEdits") == nil { prefs.set(prefs.bool(forKey: "copy"), forKey: "copyEdits") }
         SaveNotifications.shared.install()
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -111,7 +112,37 @@ import AppKit
         return p
     }
     private func dismiss() { panel?.orderOut(nil); panel = nil }
-    func performAction(_ action: Action, forceCopy: Bool = false) {
+    private var countdown: Task<Void, Never>?
+    private func cancelCountdown() {
+        countdown?.cancel()
+        countdown = nil
+        keys.cancelDelay = nil
+        dismiss()
+    }
+    private func schedule(_ mode: Action, _ screen: NSScreen, _ rect: CGRect, _ forceCopy: Bool) {
+        dismiss()
+        let seconds = min(60, max(1, UserDefaults.standard.integer(forKey: "delaySeconds")))
+        let p = floating(CGRect(x: screen.visibleFrame.midX - 156, y: screen.visibleFrame.maxY - 58, width: 312, height: 44))
+        p.ignoresMouseEvents = true
+        panel = p
+        keys.cancelDelay = { [weak self] in self?.cancelCountdown() }
+        countdown = Task { @MainActor in
+            for left in (1...seconds).reversed() {
+                guard !Task.isCancelled else { return }
+                let title = mode.movie ? "Recording" : "Screenshot"
+                p.contentView = NSHostingView(rootView: DelayBar(title: title, remaining: left))
+                p.orderFrontRegardless()
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            }
+            self.keys.cancelDelay = nil
+            self.countdown = nil
+            self.capture(mode, screen, rect, forceCopy)
+        }
+    }
+    func performAction(_ requested: Action, forceCopy: Bool = false) {
+        if countdown != nil { cancelCountdown() }
+        let action: Action = requested == .delayedPhoto ? .photoArea : requested == .delayedMovie ? .movieArea : requested
+        let delayed = action != requested
         if session != nil {
             if action == .stop || action == .photoArea { stop() }
             return
@@ -129,7 +160,10 @@ import AppKit
         let bar = CaptureBar(mode: action == .toolbar ? .photoArea : action,
             quick: action != .toolbar, size: screen.frame.size, cancel: p.cancel,
             settings: { [weak self] in self?.dismiss(); self?.preferences() },
-            submit: { [weak self] mode, rect in self?.capture(mode, screen, rect, forceCopy) })
+            submit: { [weak self] mode, rect in
+                if delayed { self?.schedule(mode, screen, rect, forceCopy) }
+                else { self?.capture(mode, screen, rect, forceCopy) }
+            })
         p.contentView = NSHostingView(rootView: bar)
         panel = p
         p.makeKeyAndOrderFront(nil)
@@ -144,7 +178,9 @@ import AppKit
         finishing = false
         var omit: Int?
         if mode.movie {
-            let view = NSHostingView(rootView: StopBar { [weak self] in self?.stop() })
+            let status = RecordingStatus()
+            recordingStatus = status
+            let view = NSHostingView(rootView: StopBar(status: status) { [weak self] in self?.stop() })
             let size = view.fittingSize
             let p = floating(CGRect(x: screen.visibleFrame.midX - size.width / 2,
                                     y: screen.visibleFrame.maxY - size.height - 14, width: size.width, height: size.height))
@@ -164,6 +200,7 @@ import AppKit
             guard let self else { return }
             self.session = nil
             self.recording = false
+            self.recordingStatus = nil
             self.finishing = false
             self.dismiss()
             switch result {
@@ -185,6 +222,7 @@ import AppKit
     @objc func stop() {
         guard recording && !finishing else { return }
         finishing = true
+        recordingStatus?.ended = Date()
         menu()
         if streamStarted { session?.stop() }
     }

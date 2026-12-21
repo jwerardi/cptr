@@ -1,4 +1,4 @@
-﻿# cptr for Windows
+# cptr for Windows
 
 Launch cptr.exe once. The mint circle in the notification area opens the capture bar. Right-click it for Settings, Open captures, and Quit cptr. Windows may tuck the icon under the up arrow.
 
@@ -9,9 +9,13 @@ Launch cptr.exe once. The mint circle in the notification area opens the capture
 | Show the capture bar | Hold Shift+Alt for 3 seconds |
 | Capture region | Shift+Alt+4 |
 | Record region | Shift+Alt+5 |
+| Delayed region screenshot | Ctrl+Shift+Alt+4 |
+| Delayed region recording | Ctrl+Shift+Alt+5 |
 | Stop recording | Shift+Alt+4 (Capture region) or Shift+Alt+S |
 | Capture display or record display | Assign in Settings |
 | Edit most recent capture | Hold Shift+Alt and tap E twice within one minute of saving |
+
+For delayed captures, drag to choose the region, then use the countdown to set up the screen. The default is three seconds. Change **Capture delay** in Settings (1–60 seconds) or press Esc during the countdown to cancel.
 
 The two direct region shortcuts start on mouse release. Drag from one corner to the opposite corner. Press Esc or right-click to cancel before releasing. The bar provides a chance to adjust your selection first. Drag inside to move it, drag the edges to resize it, or drag outside to draw a new box. Keys 1 through 4 select the four modes in order. Press Enter to confirm. A screenshot uses the frozen preview. A recording starts after the overlay closes.
 
@@ -37,7 +41,7 @@ Selection outlines only appear in the editor. Keep the editor open to continue a
 
 ## Stickers
 
-Click **Stickers** or press **S** in either editor. Pick a [reaction or phrase](stickers.png), then click to stamp it. Drag outward from the center to set its size. Click again to reuse it. In video, drag the sticker's timeline edges to set when it appears.
+Click **Stickers** or press **S** in either editor. Pick a [reaction](emoji-packs.png) or scroll to **Words** for ten [WordArt stickers](wordart.png), then click to stamp it. Drag outward from the center to set its size. Click again to reuse it. In video, drag the sticker's timeline edges to set when it appears.
 
 **Import** adds one or more pictures to **My stickers** and selects the first. Dropping a picture onto the canvas also places it immediately. PNG, JPEG, GIF, BMP and TIFF work. Transparent backgrounds stay transparent. Animated images use one frame. The library stores local PNG copies up to 1024 pixels on the long edge. To remove one, delete its copy from `%LOCALAPPDATA%\cptr\Stickers` and reopen the picker.
 
@@ -53,14 +57,14 @@ Double-tap P within five seconds of stopping a recording, or right-click the tra
 - Press Space to play or pause. Click or drag the seek bar. Left and Right move by 0.1 seconds. The preview is silent and runs at up to 24 fps.
 - Use Set in and Set out or drag the trim track edges. Reset trim restores the full length.
 - Select Pen, Highlight, Arrow, Box, Oval, Text, Blur or Pixelate with the toolbar or 1–8. Click the swatch to change color. The pixel button cycles through sizes. Draw on the paused frame. For text, click, type and press Enter.
-- Each mark starts at the playhead and lasts up to three seconds by default. Drag its track to move it or drag either edge to retime it. Scroll through additional tracks with the mouse wheel. Click a track label to select it and jump to its start. Shift-click another label or bar to select the whole range, including tracks off screen. Ctrl+A selects all annotations. Drag the middle of a selected bar to move the group without changing durations. Match longest gives all selected marks the longest duration in the group. Dragging an edge starts from that longest duration and changes all lengths together. Drag the right edge to keep starts fixed or the left edge to keep ends fixed. Marks shift only as needed to fit within the video. Delete removes the selection in one step. Esc clears it. Ctrl+Z undoes and Ctrl+Y redoes.
+- Each mark starts at the playhead and lasts up to three seconds by default. Drag its track to move it or drag either edge to retime it. Scroll through additional tracks with the mouse wheel. Click a track label to select it and jump to its start. Shift-click another label or bar to select the whole range, including tracks off screen. Ctrl+A selects all annotations. Drag the middle of a selected bar to move the group without changing durations. You can keep Shift held. The playhead and video preview follow the point you grabbed. When zoomed in, hold the drag at either edge to scroll. Match longest gives all selected marks the longest duration in the group. Dragging an edge starts from that longest duration and changes all lengths together. Drag the right edge to keep starts fixed or the left edge to keep ends fixed. Marks shift only as needed to fit within the video. Delete removes the selection in one step. Esc clears it. Ctrl+Z undoes and Ctrl+Y redoes.
 - Export MP4 or Ctrl+S renders a separate H.264 file in the configured capture folder and copies the file if copying edited files is on. The first audio track, if present, is re-encoded as AAC. cptr tries NVENC on NVIDIA computers and otherwise uses libx264. The original file stays unchanged. Exported marks are permanent. Editable timelines are only kept while the window is open.
 
 Marks remain at fixed positions. Blur and pixelation are visual effects and may differ slightly from the preview. Check moving content before sharing.
 
 ## Settings
 
-Select Appearance to preview Classic 95, Midnight 95, Terminal 95, Amethyst 95, Windows XP, Reel, Vesper, Porcelain or the original cptr theme. Preview changes apply immediately to open editors and controls. Save keeps the choice across restarts. Cancel or closing Settings restores your saved appearance. The color and button styles preserve the current layout and do not change exported annotations. Windows controls the native dialogs and some title bar and scrollbar styling.
+Select Appearance to preview Classic 95, Midnight 95, Terminal 95, Amethyst 95, Windows XP, Reel, Vesper, Porcelain or the original cptr theme. The [countdown, recording timer, Stop button and Saving state](recording-themes.png) follow the same choice. Preview changes apply immediately to open editors and overlays, even while recording. Save keeps the choice across restarts. Cancel or closing Settings restores your saved appearance. The color and button styles preserve the current layout and do not change exported annotations. Windows controls the native dialogs and some title bar and scrollbar styling.
 
 Use cptr Settings.lnk or press F2 while the capture bar is open. Opening cptr.exe again while cptr is running also brings Settings forward. The shortcut points to the original location. If you move the app, run cptr.exe --settings instead.
 

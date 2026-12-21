@@ -168,6 +168,16 @@ struct Editor: View {
     @State private var notice = ""
     @State private var selected: UUID?
     @State private var observer: Any?
+    @State private var trackAnchor: UUID?
+    @State private var trackDrag: TrackDrag?
+    @State private var pendingSeek: UUID?
+    private struct TrackDrag {
+        let original: [Mark]
+        let range: ClosedRange<Int>
+        let grabbed: Double
+        let extend: Bool
+        var moved = false
+    }
 
     init(url: URL) throws {
         if url.pathExtension == "png", let image = NSImage(contentsOf: url), let rep = image.representations.first {
@@ -236,14 +246,14 @@ struct Editor: View {
             if let player { timing(player) }
             HStack {
                 Button("Undo", systemImage: "arrow.uturn.backward") {
-                    if let state = history.popLast() { undone.append(marks); marks = state; selected = nil }
+                    if let state = history.popLast() { undone.append(marks); marks = state; selected = nil; trackAnchor = nil }
                 }.disabled(history.isEmpty).keyboardShortcut("z")
                 Button("Redo", systemImage: "arrow.uturn.forward") {
-                    if let state = undone.popLast() { history.append(marks); marks = state; selected = nil }
+                    if let state = undone.popLast() { history.append(marks); marks = state; selected = nil; trackAnchor = nil }
                 }.disabled(undone.isEmpty).keyboardShortcut("z", modifiers: [.command,.shift])
                 Button("Delete", systemImage: "trash") {
-                    if let id = selected { remember(); marks.removeAll { $0.id == id }; selected = nil }
-                }.disabled(selected == nil)
+                    if let id = selected { remember(); marks.removeAll { $0.id == id }; selected = nil; trackAnchor = nil }
+                }.disabled(selected == nil || (trackRange?.count ?? 0) > 1)
                 Spacer()
                 Text(notice).lineLimit(2).font(.caption)
                 Button("Save a copy", systemImage: "square.and.arrow.down") { save() }
@@ -253,11 +263,13 @@ struct Editor: View {
         .onAppear {
             if let player, observer == nil {
                 observer = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1,timescale: 30), queue: .main) { value in
+                    guard pendingSeek == nil, trackDrag == nil else { return }
                     time = min(duration, max(0, value.seconds))
                     playing = player.rate != 0
                 }
             }
         }.onDisappear {
+            pendingSeek = nil
             player?.pause()
             if let observer { player?.removeTimeObserver(observer); self.observer = nil }
         }
@@ -278,6 +290,7 @@ struct Editor: View {
         var mark = item
         mark.order = nextOrder
         marks.append(mark)
+        trackAnchor = nil
         selected = mark.id
     }
     private func focus(_ item: Mark, changed: Bool) {
@@ -288,6 +301,7 @@ struct Editor: View {
             mark.order = nextOrder
             marks[i] = mark
         }
+        trackAnchor = nil
         selected = item.id
         notice = "Drag to move · Control-drag to resize · Option-click behind"
     }
@@ -317,6 +331,7 @@ struct Editor: View {
                 draft = target
             } else {
                 selected = nil
+                trackAnchor = nil
                 manipulation = nil
                 draft = (move || resize || behind) ? nil : newMark(at: point)
             }
@@ -335,23 +350,125 @@ struct Editor: View {
             manipulation = nil
         }
     }
+    private var trackRange: ClosedRange<Int>? {
+        guard let i = marks.firstIndex(where: { $0.id == selected }) else { return nil }
+        let anchor = marks.firstIndex(where: { $0.id == trackAnchor }) ?? i
+        return min(anchor,i)...max(anchor,i)
+    }
+    private func selectTrack(_ index: Int, extend: Bool) {
+        if !extend || trackAnchor == nil { trackAnchor = extend ? selected : nil }
+        selected = marks[index].id
+        if trackAnchor == nil { trackAnchor = selected }
+    }
+    // Let one seek complete, then jump straight to the most recent drag position.
+    private func scrub(_ p: AVPlayer, to target: Double) {
+        p.pause()
+        playing = false
+        time = min(duration, max(0, target))
+        guard pendingSeek == nil else { return }
+        let token = UUID()
+        pendingSeek = token
+        let requested = time
+        p.seek(to: CMTime(seconds: requested, preferredTimescale: 600),
+               toleranceBefore: .zero, toleranceAfter: .zero) { _ in
+            Task { @MainActor in
+                guard pendingSeek == token else { return }
+                pendingSeek = nil
+                if time != requested { scrub(p, to: time) }
+            }
+        }
+    }
+    private func moveTrack(_ p: AVPlayer, index: Int, width: CGFloat, value: DragGesture.Value) {
+        guard width > 0, marks.indices.contains(index) else { return }
+        if trackDrag == nil {
+            let extend = NSEvent.modifierFlags.contains(.shift)
+            if trackRange?.contains(index) != true { selectTrack(index, extend: extend) }
+            guard let range = trackRange else { return }
+            p.pause()
+            playing = false
+            let mark = marks[index]
+            let grabbed = min(mark.end, max(mark.start, Double(value.startLocation.x / width) * duration))
+            trackDrag = TrackDrag(original: marks, range: range, grabbed: grabbed, extend: extend)
+        }
+        guard var drag = trackDrag else { return }
+        if !drag.moved {
+            guard abs(value.translation.width) >= 3 else { return }
+            remember()
+            drag.moved = true
+            trackDrag = drag
+        }
+        let group = drag.original[drag.range]
+        let movement = Double(value.translation.width / width) * duration
+        let shift = max(-(group.map(\.start).min() ?? 0), min(movement, duration - (group.map(\.end).max() ?? duration)))
+        var updated = drag.original
+        for j in drag.range {
+            updated[j].start += shift
+            updated[j].end += shift
+        }
+        marks = updated
+        scrub(p, to: drag.grabbed + shift)
+    }
+    private func trackRow(_ p: AVPlayer, _ index: Int) -> some View {
+        let mark = marks[index]
+        let active = trackRange?.contains(index) == true
+        return HStack {
+            Button("\(index+1) · \(mark.tool)") {
+                let extend = NSEvent.modifierFlags.contains(.shift)
+                selectTrack(index, extend: extend)
+                if !extend { scrub(p, to: mark.start) }
+            }.buttonStyle(.plain).frame(width: 125, alignment: .leading)
+            GeometryReader { geo in
+                let w = geo.size.width
+                let x = w * CGFloat(mark.start / duration)
+                let length = w * CGFloat((mark.end - mark.start) / duration)
+                ZStack(alignment: .leading) {
+                    Rectangle().fill(Color.secondary.opacity(0.15))
+                    RoundedRectangle(cornerRadius: 3).fill(active ? Color.accentColor : Color.secondary)
+                        .frame(width: max(3, length)).offset(x: x)
+                    Rectangle().fill(Color.primary).frame(width: 2).offset(x: w * CGFloat(time / duration) - 1)
+                }
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 0).onChanged { event in
+                    guard trackDrag != nil || (event.startLocation.x >= x && event.startLocation.x <= x + max(3,length)) else { return }
+                    moveTrack(p, index: index, width: w, value: event)
+                }.onEnded { event in
+                    if let drag = trackDrag {
+                        moveTrack(p, index: index, width: w, value: event)
+                        if trackDrag?.moved == false { selectTrack(index, extend: drag.extend) }
+                    } else if NSEvent.modifierFlags.contains(.shift) {
+                        selectTrack(index, extend: true)
+                    } else if w > 0 { scrub(p, to: Double(event.location.x / w) * duration) }
+                    trackDrag = nil
+                })
+            }.frame(height: 18)
+        }
+    }
     private func timing(_ p: AVPlayer) -> some View {
         VStack {
             HStack {
                 Button(playing ? "Pause" : "Play", systemImage: playing ? "pause.fill" : "play.fill") {
                     if playing { p.pause() } else {
+                        pendingSeek = nil
                         if time >= duration - 0.03 { p.seek(to: .zero) }
                         p.play()
                     }
                 }
                 Slider(value: SwiftUI.Binding(get: { time }, set: { value in
-                    p.pause()
-                    time = value
-                    p.seek(to: CMTime(seconds: value, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+                    scrub(p, to: value)
                 }), in: 0...duration)
                 Text(String(format: "%.2f / %.2f s", time, duration)).monospacedDigit()
             }
-            if let i = marks.firstIndex(where: { $0.id == selected }) {
+            if !marks.isEmpty {
+                ScrollView(.vertical) {
+                    VStack(spacing: 4) {
+                        ForEach(marks.indices, id: \.self) { index in trackRow(p, index) }
+                    }
+                }.frame(height: CGFloat(min(4, marks.count)) * 24)
+                .help("Shift-click to select a range. Drag a bar to move the group and scrub the video.")
+            }
+            if let range = trackRange, range.count > 1 {
+                Text("\(range.count) selected · Drag a bar to move the group").font(.caption)
+            } else if let i = marks.firstIndex(where: { $0.id == selected }) {
                 HStack {
                     Menu("Annotation \(i+1) · \(marks[i].tool)") {
                         ForEach(marks.indices, id: \.self) { j in Button("\(j+1) · \(marks[j].tool)") { focus(marks[j], changed: false) } }

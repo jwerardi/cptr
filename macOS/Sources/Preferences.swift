@@ -5,7 +5,9 @@ struct Preferences: View {
     @ObservedObject var keys: Shortcuts
     @AppStorage("copy") var autoCopy = true
     @AppStorage("copyEdits") var copyEdits = true
+    @AppStorage("delaySeconds") var delaySeconds = 3
     @AppStorage("seconds") var seconds = 3
+    @AppStorage("overlayAppearance") private var appearance = "System"
     @State var folder = Files.folder
     @State var login = SMAppService.mainApp.status == .enabled
     @State var issue = ""
@@ -24,6 +26,9 @@ struct Preferences: View {
                 Text("Also handles ⌃⇧⌘3 and ⌃⇧⌘4 for clipboard captures. Quit cptr to release the keys.").font(.caption)
             }
             Section("Captures") {
+                Picker("Overlay appearance", selection: $appearance) {
+                    ForEach(OverlayTheme.names, id: \.self) { Text($0).tag($0) }
+                }
                 HStack {
                     Text(folder.path).lineLimit(1).truncationMode(.middle)
                     Spacer()
@@ -51,6 +56,7 @@ struct Preferences: View {
             }
             Section("Shortcuts") {
                 Stepper("Hold modifiers for \(seconds) s", value: $seconds, in: 1...10)
+                Stepper("Capture delay: \(delaySeconds) s", value: $delaySeconds, in: 1...60)
                 ForEach(Action.allCases) { action in
                     HStack {
                         Label(action.name, systemImage: action.symbol)
@@ -66,6 +72,7 @@ struct Preferences: View {
                     keys.listening = nil
                     keys.bindings = ShortcutBinding.defaults
                     seconds = 3
+                    delaySeconds = 3
                 }
             }
         }.formStyle(.grouped).frame(width: 530, height: 690)

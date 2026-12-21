@@ -1,0 +1,25 @@
+08C Troll Topknot/01-Joy.png
+01C Professor Night shift/02-Smile.png
+09C Goblin Scout/03-Love.png
+02A Channel 3 Classic/04-Cool.png
+13C Tauren Highland/05-Grin.png
+07C Orc Red crest/06-Wow.png
+01B Professor Porcelain/07-Wink.png
+13A Tauren Longhorn/08-Blush.png
+07A Orc Iron jaw/09-Sob.png
+08B Troll Frost/10-Angry.png
+02B Channel 3 Portable/11-Tongue.png
+08A Troll Wild hair/12-Kiss.png
+09A Goblin Pickpocket/13-Goofy.png
+07B Orc War paint/14-Starstruck.png
+01A Professor Brass/15-Eye-roll.png
+02C Channel 3 Arcade/16-Sad.png
+09B Goblin Pierced/17-Sweat.png
+13B Tauren Snowcap/18-Party.png
+02A Channel 3 Classic/19-Sleeping.png
+08C Troll Topknot/20-Confused.png
+07A Orc Iron jaw/21-Dizzy.png
+01B Professor Porcelain/22-Nervous.png
+09C Goblin Scout/23-Blank.png
+13C Tauren Highland/24-Relieved.png
+08B Troll Frost/25-Panic.png

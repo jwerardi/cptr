@@ -163,7 +163,9 @@ sealed class VideoEditor:Form {
  readonly List<Button> controls=new List<Button>();
  int width=4,selected=-1,firstRow,drag=-1;
  int rangeAnchor=-1,dragRow=-1,downX;
- bool moved;
+ bool moved,extendDrag;
+ int dragX;
+ readonly Timer edgePan=new Timer{Interval=32};
  int Low{get{return Math.Min(rangeAnchor,selected);}}
  int High{get{return Math.Max(rangeAnchor,selected);}}
  bool Chosen(int i){return i>=Low&&i<=High;}
@@ -199,7 +201,7 @@ sealed class VideoEditor:Form {
  bool playing,busy,dirty,closing;
  string status="Loading video…";
  Rectangle view;
- readonly Timer seek=new Timer{Interval=85};
+ readonly Timer seek=new Timer{Interval=40};
  readonly float dpi;
  int U(int n){return (int)Math.Round(n*dpi);}
  readonly HScrollBar horizontal=new HScrollBar{TabStop=false,AccessibleName="Scroll through time"};
@@ -296,7 +298,9 @@ sealed class VideoEditor:Form {
   vertical.Scroll+=(s,e)=>{firstRow=e.NewValue;Invalidate();};
   Controls.AddRange(new Control[]{horizontal,vertical});
   ZoomTo(1,0);
-  seek.Tick+=(s,e)=>{seek.Stop();Decode(false);};
+  // Coalesce rapid moves into one pending seek without starving the active frame.
+  seek.Tick+=(s,e)=>{if(reader==null)Decode(false);};
+  edgePan.Tick+=(s,e)=>PanDrag();
   Shown+=(s,e)=>Decode(false);
   Resize+=(s,e)=>LayoutVideo();LayoutVideo();Choose(0);RefreshUi();ApplyTheme();
  }
@@ -347,7 +351,11 @@ sealed class VideoEditor:Form {
   Decode(true);
  }
  void Jump(double t){
-  Stop();time=Limit(t,0,movie.duration);if(drag<0)Follow();seek.Start();Invalidate();
+  if(playing)Stop();
+  time=Limit(t,0,movie.duration);
+  if(drag<0)Follow();
+  if(!seek.Enabled)seek.Start();
+  Invalidate();
  }
  async void Decode(bool run){
   Stop();if(closing)return;
@@ -369,12 +377,19 @@ sealed class VideoEditor:Form {
     int delay=(int)(offset*1000-clock.ElapsedMilliseconds);
     if(delay>0)await Task.Delay(delay);
     if(reader!=p||run&&start+offset>=cut.right){next.Dispose();break;}
-    if(frame!=null)frame.Dispose();frame=next;time=start+offset;if(run)Follow();status="";Invalidate();
+    if(frame!=null)frame.Dispose();frame=next;if(run){time=start+offset;Follow();}status="";Invalidate();
     if(!run)break;
    }
    if(run&&reader==p)time=cut.right;
   }catch(Exception ex){if(reader==p&&!closing)status=ex.Message.Split('\n')[0];}
-  finally{if(p==reader&&!closing){Stop();Invalidate();}if(p!=null)p.Dispose();}
+  finally{
+   if(p==reader&&!closing){
+    // A newer scrub target may already be queued. Only playback owns the clock.
+    if(run)Stop();else reader=null;
+    Invalidate();
+   }
+   if(p!=null)p.Dispose();
+  }
  }
  void LabelAt(Graphics g,string label,int x,int y,int w,Color c){
   TextRenderer.DrawText(g,label,Font,new Rectangle(x,y,w,U(22)),c,TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix);
@@ -498,15 +513,21 @@ sealed class VideoEditor:Form {
   }
   if(e.Y>=Y+U(48)){
    if(e.Y>=ScrollY-U(4))return;
-   Stop();
+   if(playing)Stop();
    if(e.Y<Y+U(74)){drag=0;Capture=true;Jump(When(e.X));return;}
    bool trim=e.Y<Y+U(99);
    if(!trim){
     int i=firstRow+(e.Y-Y-U(99))/RowHeight;
     if(i>=cut.cues.Count||i>=firstRow+Rows)return;
-    if(extend){SelectRow(i,true);return;}
+    extendDrag=extend;
     dragRow=i;
-    if(!Chosen(i)||e.X<X-U(6))FocusCue(i,cut.cues[i].art);
+    if(extend){
+     var row=cut.cues[i];
+     if(e.X<X||e.X<At(row.start)-U(9)||e.X>At(row.end)+U(9)||row.end<=origin||row.start>=origin+Duration){
+      SelectRow(i,true);return;
+     }
+     if(!Chosen(i))SelectRow(i,true);
+    }else if(!Chosen(i)||e.X<X-U(6))FocusCue(i,cut.cues[i].art);
    }
    oldStart=trim?cut.left:cut.cues[dragRow].start;oldEnd=trim?cut.right:cut.cues[dragRow].end;
    if(e.X<X-U(6)||oldEnd<=origin||oldStart>=origin+Duration){Jump(oldStart);return;}
@@ -557,7 +578,24 @@ sealed class VideoEditor:Form {
     if(Math.Abs(e.X-downX)<Math.Max(2,U(3)))return;
     moved=true;SaveState();
    }
-   double t=When(e.X),a=oldStart,b=oldEnd;
+   dragX=e.X;
+   if(drag==3&&zoom>1&&(dragX<=X||dragX>=X+Span))edgePan.Start();else edgePan.Stop();
+   UpdateDrag(When(dragX));return;
+  }
+  if(draft==null||text!=null)return;
+  var pts=draft.points;Point q=Map(e.Location);
+  if(q==pts.Last())return;
+  if(mode>1&&pts.Count==2)pts[1]=q;else pts.Add(q);Invalidate(view);
+ }
+ void PanDrag(){
+  if(drag!=3||!Capture){edgePan.Stop();return;}
+  double direction=dragX<=X?-1:1;
+  double before=time;
+  UpdateDrag(When(dragX)+direction*Duration*.018);
+  if(Math.Abs(time-before)<1e-8)edgePan.Stop();
+ }
+ void UpdateDrag(double t){
+   double a=oldStart,b=oldEnd;
    int type=(drag-1)%3;
    if(drag<4){
     var initial=undo.Peek().cues;
@@ -581,12 +619,13 @@ sealed class VideoEditor:Form {
    if(type==2){a=Limit(oldStart+t-anchor,0,movie.duration-(oldEnd-oldStart));b=a+(oldEnd-oldStart);}
     cut.left=a;cut.right=b;
    }
-   Jump(type==1?Math.Max(a,b-.04):a);return;
-  }
-  if(draft==null||text!=null)return;
-  var pts=draft.points;Point q=Map(e.Location);
-  if(q==pts.Last())return;
-  if(mode>1&&pts.Count==2)pts[1]=q;else pts.Add(q);Invalidate(view);
+   // Follow the grabbed instant, including the group's actual clamped displacement.
+   double target=drag==3?a+(anchor-oldStart):type==1?Math.Max(a,b-.04):a;
+   if(drag==3&&zoom>1){
+    if(target<origin)Pan(target);
+    else if(target>origin+Duration)Pan(target-Duration);
+   }
+   if(target!=time)Jump(target);else Invalidate();
  }
  protected override void OnMouseUp(MouseEventArgs e){
   if(busy||e.Button!=MouseButtons.Left)return;
@@ -595,7 +634,13 @@ sealed class VideoEditor:Form {
    FocusCue(manipulation.index,preview);EndManipulation();Capture=false;Invalidate();return;
   }
   if(splitting){splitting=false;Capture=false;RefreshUi();return;}
-  if(drag>0&&drag<4&&!moved)FocusCue(dragRow,cut.cues[dragRow].art);
+  edgePan.Stop();
+  if(drag>0&&moved&&dragX!=e.X)UpdateDrag(When(e.X));
+  if(drag>0&&drag<4&&moved)Follow();
+  if(drag>0&&drag<4&&!moved){
+   if(extendDrag)SelectRow(dragRow,true);
+   else FocusCue(dragRow,cut.cues[dragRow].art);
+  }
   if(draft!=null&&text==null){
    OnMouseMove(e);var r=draft.Bounds;
    if(mode==StickerMode||mode<=1||mode==2&&draft.points.Count>1||r.Width>1&&r.Height>1)Add();else draft=null;
@@ -610,7 +655,7 @@ sealed class VideoEditor:Form {
  }
  protected override void OnMouseCaptureChanged(EventArgs e){
   base.OnMouseCaptureChanged(e);
-  if(!Capture){splitting=false;drag=-1;if(manipulation!=null){EndManipulation();Invalidate();}}
+  if(!Capture){edgePan.Stop();splitting=false;drag=-1;if(manipulation!=null){EndManipulation();Invalidate();}}
  }
  protected override bool ProcessCmdKey(ref Message msg,Keys key){
   if(busy)return true;
@@ -647,6 +692,6 @@ sealed class VideoEditor:Form {
  }
  protected override void OnFormClosing(FormClosingEventArgs e){
   if(e.CloseReason==CloseReason.UserClosing&&(busy||((dirty||text!=null)&&MessageBox.Show(this,"Close without exporting your latest edits?","cptr",MessageBoxButtons.YesNo)!=DialogResult.Yes))){e.Cancel=true;return;}
-  closing=true;Stop();seek.Dispose();stickers.Dispose();if(frame!=null){frame.Dispose();frame=null;}base.OnFormClosing(e);
+  closing=true;Stop();edgePan.Dispose();seek.Dispose();stickers.Dispose();if(frame!=null){frame.Dispose();frame=null;}base.OnFormClosing(e);
  }
 }

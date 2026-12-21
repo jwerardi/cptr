@@ -15,10 +15,11 @@ using System.Threading.Tasks;
 [assembly:System.Reflection.AssemblyProduct("cptr")]
 [assembly:System.Reflection.AssemblyDescription("cptr screen capture and markup")]
 class Prefs {
- public static string[] Names={"Show capture bar","Capture region","Capture display","Record region","Record display","Stop recording","Edit last (double-tap)"};
- public string[] KeysText={"Shift+Alt","Shift+Alt+4","","Shift+Alt+5","","Shift+Alt+S","Shift+Alt+E"};
+ public static string[] Names={"Show capture bar","Capture region","Capture display","Record region","Record display","Stop recording","Edit last (double-tap)","Delayed screenshot","Delayed recording"};
+ public string[] KeysText={"Shift+Alt","Shift+Alt+4","","Shift+Alt+5","","Shift+Alt+S","Shift+Alt+E","Ctrl+Shift+Alt+4","Ctrl+Shift+Alt+5"};
  public const int EditIndex=6;
- public int Seconds=3;
+ public const int DelayedPhoto=7,DelayedVideo=8;
+ public int Seconds=3,DelaySeconds=3;
  public bool AutoCopy=true;
  public bool CopyEdits=true;
  public string Appearance="cptr";
@@ -37,6 +38,16 @@ class Prefs {
     // A later explicit rebinding to P must survive a restart.
     if(a.Length!=12||a[11]!="Shift+Alt+P"||taken)p.KeysText[EditIndex]=a[11];
    }else if(taken)p.KeysText[EditIndex]="";
+   if(a.Length>=16){
+    p.KeysText[DelayedPhoto]=a[13];p.KeysText[DelayedVideo]=a[14];
+    int delay;if(int.TryParse(a[15],out delay)&&delay>=1&&delay<=60)p.DelaySeconds=delay;
+   }else{
+    // Keep custom shortcuts that predate delayed capture.
+    var defaults=new Prefs().Parse();
+    p.KeysText[DelayedPhoto]=p.KeysText[DelayedVideo]="";
+    var used=p.Parse();
+    for(int i=DelayedPhoto;i<=DelayedVideo;i++)if(!used.Contains(defaults[i]))p.KeysText[i]=new Prefs().KeysText[i];
+   }
    p.Parse();
   }}catch{return new Prefs();}
   return p;
@@ -49,6 +60,7 @@ class Prefs {
   a.Add(CopyEdits?"on":"off");
   a.Add(KeysText[EditIndex]);
   a.Add("edit-binding-v2");
+  a.Add(KeysText[DelayedPhoto]);a.Add(KeysText[DelayedVideo]);a.Add(DelaySeconds.ToString());
   File.WriteAllLines(FileName,a);
  }
  static bool IsEditDefault(string text){
@@ -201,6 +213,7 @@ class Cptr : Form {
  }
  int pending;
  void Quit(){
+  CancelDelay();
   if(pending>0)return;
   UnhookWindowsHookEx(hook);hold.Dispose();tray.Visible=false;tray.Dispose();normal.Dispose();red.Dispose();Application.ExitThread();
  }
@@ -209,8 +222,9 @@ class Cptr : Form {
   combos=p.Parse();recentEdit.ResetPair();hold.Stop();down.Clear();fired=false;blocked=false;hold.Interval=p.Seconds*1000;
   string errors="";
   // The edit gesture uses the keyboard hook so other apps get the key after expiry.
-  for(int i=1;i<Prefs.EditIndex;i++){
-   UnregisterHotKey(Handle,i);
+  for(int i=1;i<combos.Length;i++)if(i!=Prefs.EditIndex)UnregisterHotKey(Handle,i);
+  for(int i=1;i<combos.Length;i++){
+   if(i==Prefs.EditIndex)continue;
    if(combos[i]!=0&&!RegisterHotKey(Handle,i,0x4000|(combos[i]&15),combos[i]>>8))errors+="Shortcut in use: "+p.KeysText[i]+"\n";
   }
   return errors;
@@ -335,6 +349,9 @@ class Cptr : Form {
     if(!press)swallowed.Remove(k);
     return new IntPtr(1);
    }
+   if(press&&k==(int)Keys.Escape&&countdown!=null){
+    swallowed.Add(k);BeginInvoke((Action)CancelDelay);return new IntPtr(1);
+   }
    if(press&&Mod(k)==0){
     int chord=combos[Prefs.EditIndex];
     bool match=chord!=0&&k==(chord>>8)&&!quitting&&!loading&&overlay==null&&recorder==null&&
@@ -366,14 +383,29 @@ class Cptr : Form {
   base.WndProc(ref msg);
  }
  internal static int ShortcutAction(int id,bool recording){return recording&&id==1?5:id;}
+ Countdown countdown;
+ void CancelDelay(){
+  var old=countdown;countdown=null;
+  if(old!=null)old.Close();
+ }
+ void ScheduleCapture(Rectangle area,bool video,Bitmap unused){
+  countdown=new Countdown(area,video,prefs.DelaySeconds,()=>{
+   CancelDelay();
+   Overlay.DwmFlush();
+   if(!quitting&&recorder==null)CaptureArea(area,video,null);
+  });
+  countdown.Show();
+ }
  void Run(int id){
   paint=null;
-  if(quitting)return;if(id==5){Stop();return;}
+  if(quitting)return;CancelDelay();if(id==5){Stop();return;}
   if(recorder!=null||loading)return;
   if(overlay!=null){overlay.Close();if(id==0)return;}
   Rectangle bounds=Screen.FromPoint(Cursor.Position).Bounds;
   if(id==2||id==4){CaptureArea(bounds,id==4,null);return;}
-  try{overlay=new Overlay(bounds,id,CaptureArea,()=>BeginInvoke((Action)Settings));}catch(Exception ex){Error(ex.Message);return;}
+  bool delayed=id==Prefs.DelayedPhoto||id==Prefs.DelayedVideo;
+  if(delayed)id=id==Prefs.DelayedPhoto?1:3;
+  try{overlay=new Overlay(bounds,id,delayed?(Action<Rectangle,bool,Bitmap>)ScheduleCapture:CaptureArea,()=>BeginInvoke((Action)Settings),null,delayed);}catch(Exception ex){Error(ex.Message);return;}
   overlay.FormClosed+=(s,e)=>overlay=null;
   overlay.Show();ShowWindow(overlay.Handle,5);SetForegroundWindow(overlay.Handle);overlay.Activate();
  }
@@ -506,6 +538,7 @@ class Cptr : Form {
    if(editor is VideoEditor)((VideoEditor)editor).ApplyTheme();
   }
   if(stop!=null)stop.ApplyTheme();
+  if(countdown!=null)countdown.ApplyTheme();
   if(overlay!=null)overlay.Invalidate();
   if(settings==null)return;
   settings.SuspendLayout();
@@ -541,14 +574,15 @@ class Cptr : Form {
   var browse=new Button{Text="Browse…",Bounds=new Rectangle(385,45,100,30)};
   browse.Click+=(s,e)=>{using(var d=new FolderBrowserDialog{SelectedPath=folder.Text})if(d.ShowDialog(f)==DialogResult.OK)folder.Text=d.SelectedPath;};
   f.Controls.AddRange(new Control[]{folder,browse});
-  label("Global shortcuts",24,97,200);
-  label("Hold for",304,97,70);
-  var sec=new NumericUpDown{Minimum=1,Maximum=10,Value=prefs.Seconds,Bounds=new Rectangle(375,94,51,26)};
-  f.Controls.Add(sec);label("sec",435,97,50);
+  label("Hold bar for",24,97,100);
+  label("Capture delay",256,97,114);
+  var sec=new NumericUpDown{Minimum=1,Maximum=10,Value=prefs.Seconds,Bounds=new Rectangle(125,94,51,26)};
+  var delay=new NumericUpDown{AccessibleName="Capture delay",Minimum=1,Maximum=60,Value=prefs.DelaySeconds,Bounds=new Rectangle(375,94,55,26)};
+  f.Controls.Add(delay);f.Controls.Add(sec);label("sec",182,97,45);label("sec",435,97,50);
   TextBox[] boxes=new TextBox[Prefs.Names.Length];
   for(int i=0;i<boxes.Length;i++){
-   label(Prefs.Names[i],24,139+i*39,190);
-   boxes[i]=new TextBox{Text=prefs.KeysText[i],Bounds=new Rectangle(224,136+i*39,261,26)};
+   label(Prefs.Names[i],24,134+i*31,190);
+   boxes[i]=new TextBox{Text=prefs.KeysText[i],Bounds=new Rectangle(224,131+i*31,261,26)};
    f.Controls.Add(boxes[i]);
   }
   label("Double-tap the edit key within a minute of saving a capture.",24,414,475);
@@ -574,10 +608,10 @@ class Cptr : Form {
   appearance.SelectedIndexChanged+=(s,e)=>Appearance((Theme)appearance.SelectedItem);
   reset.Click+=(s,e)=>appearance.SelectedIndex=0;
   cancel.Click+=(s,e)=>f.Close();
-  reset.Click+=(s,e)=>{var d=new Prefs();for(int i=0;i<boxes.Length;i++)boxes[i].Text=d.KeysText[i];sec.Value=3;folder.Text=d.Folder;autoCopy.Checked=d.AutoCopy;copyEdits.Checked=d.CopyEdits;};
+  reset.Click+=(s,e)=>{var d=new Prefs();for(int i=0;i<boxes.Length;i++)boxes[i].Text=d.KeysText[i];sec.Value=d.Seconds;delay.Value=d.DelaySeconds;folder.Text=d.Folder;autoCopy.Checked=d.AutoCopy;copyEdits.Checked=d.CopyEdits;};
   save.Click+=(s,e)=>{
    try{
-    var p=new Prefs{Folder=Path.GetFullPath(folder.Text.Trim()),Seconds=(int)sec.Value};
+    var p=new Prefs{Folder=Path.GetFullPath(folder.Text.Trim()),Seconds=(int)sec.Value,DelaySeconds=(int)delay.Value};
     p.AutoCopy=autoCopy.Checked;
     p.CopyEdits=copyEdits.Checked;
     p.Appearance=((Theme)appearance.SelectedItem).Name;
@@ -604,39 +638,102 @@ class Cptr : Form {
  }
 }
 
-class RecordingBar:Form {
- readonly Stopwatch elapsed=Stopwatch.StartNew();
- readonly Timer timer=new Timer{Interval=1000};
- readonly Button button=new Button();
- readonly Rectangle area;
+// Shared chrome for the recording controls and the non-activating delay notice.
+abstract class FloatingBar:Form {
+ protected readonly Rectangle area;
  readonly float scale;
- Point grab;
- bool saving;
  protected override bool ShowWithoutActivation{get{return true;}}
- int U(int n){return (int)Math.Round(n*scale);}
- public RecordingBar(Rectangle capture,Action stop){
+ protected int U(int n){return (int)Math.Round(n*scale);}
+ protected FloatingBar(Rectangle capture,int width,int height){
   area=Screen.FromRectangle(capture).WorkingArea;
   FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;TopMost=true;
   StartPosition=FormStartPosition.Manual;Location=area.Location;DoubleBuffered=true;
-  BackColor=Color.FromArgb(24,29,39);Cursor=Cursors.SizeAll;
   using(var g=CreateGraphics())scale=g.DpiX/96f;
-  Size=new Size(U(334),U(62));
+  Size=new Size(U(width),U(height));
+ }
+ protected static GraphicsPath Outline(Rectangle r,int radius){
+  var path=new GraphicsPath();int d=radius*2;
+  path.AddArc(r.Left,r.Top,d,d,180,90);path.AddArc(r.Right-d,r.Top,d,d,270,90);
+  path.AddArc(r.Right-d,r.Bottom-d,d,d,0,90);path.AddArc(r.Left,r.Bottom-d,d,d,90,90);
+  path.CloseFigure();return path;
+ }
+ protected Color Ink{get{return Theme.Current.XP?Theme.Current.TitleText:Theme.Current.Text;}}
+ public virtual void ApplyTheme(){
+  var t=Theme.Current;BackColor=t.XP?t.Title:t.Surface;
+  if(t.Retro)Region=null;
+  else using(var path=Outline(ClientRectangle,U(t.XP?8:14)))Region=new Region(path);
+  Invalidate(true);
+ }
+ protected override void OnPaint(PaintEventArgs e){
+  base.OnPaint(e);
+  var g=e.Graphics;var t=Theme.Current;
+  if(t.Retro){t.Edge(g,ClientRectangle);return;}
+  g.SmoothingMode=SmoothingMode.AntiAlias;
+  if(t.XP){
+   using(var b=new LinearGradientBrush(ClientRectangle,Theme.Mix(t.Title,Color.White,22),Theme.Mix(t.Title,Color.Black,20),90f))
+    g.FillRectangle(b,ClientRectangle);
+  }
+  using(var path=Outline(new Rectangle(0,0,Width-1,Height-1),U(t.XP?8:14)))
+  using(var rim=new Pen(Theme.Mix(BackColor,Ink,t.XP?45:22)))g.DrawPath(rim,path);
+ }
+ protected void LabelText(Graphics g,string text,Rectangle box,Color ink,int size){
+  using(var font=new Font(Theme.Current.Face,U(size),FontStyle.Bold,GraphicsUnit.Pixel))
+   TextRenderer.DrawText(g,text,font,box,ink,TextFormatFlags.NoPadding|TextFormatFlags.VerticalCenter|TextFormatFlags.HorizontalCenter|TextFormatFlags.SingleLine);
+ }
+}
+
+class Countdown:FloatingBar {
+ readonly Timer tick=new Timer{Interval=100};
+ protected override CreateParams CreateParams{
+  get{var cp=base.CreateParams;cp.ExStyle|=0x08080020;return cp;} // nonactivating, layered, click-through
+ }
+ public Countdown(Rectangle capture,bool video,int seconds,Action finish):base(capture,334,48){
+  Opacity=.99;Location=new Point(area.Left+(area.Width-Width)/2,area.Top+U(12));
+  ApplyTheme();
+  var clock=Stopwatch.StartNew();
+  int previous=0;
+  Action update=()=>{
+   int left=seconds-(int)clock.Elapsed.TotalSeconds;
+   if(left<=0){tick.Stop();finish();return;}
+   if(left==previous)return;
+   previous=left;
+   Text=(video?"Recording":"Screenshot")+" in "+left+"s";
+   Invalidate();
+  };
+  tick.Tick+=(s,e)=>update();update();tick.Start();
+ }
+ protected override void OnPaint(PaintEventArgs e){
+  base.OnPaint(e);
+  var g=e.Graphics;var t=Theme.Current;
+  var notice=new Rectangle(U(5),U(5),U(188),Height-U(10));
+  if(t.Retro)using(var b=new SolidBrush(t.Title))g.FillRectangle(b,notice);
+  var color=t.Retro||t.XP?t.TitleText:t.Accent;
+  g.SmoothingMode=SmoothingMode.AntiAlias;
+  using(var p=new Pen(color,U(2))){
+   g.DrawEllipse(p,U(17),U(15),U(18),U(18));
+   g.DrawLines(p,new[]{new Point(U(26),U(18)),new Point(U(26),U(24)),new Point(U(30),U(26))});
+  }
+  LabelText(g,Text,new Rectangle(U(39),0,U(150),Height),color,15);
+  LabelText(g,"Esc to cancel",new Rectangle(U(195),0,U(132),Height),Ink,14);
+ }
+ protected override void Dispose(bool disposing){if(disposing)tick.Dispose();base.Dispose(disposing);}
+}
+
+class RecordingBar:FloatingBar {
+ readonly Stopwatch elapsed=Stopwatch.StartNew();
+ readonly Timer timer=new Timer{Interval=1000};
+ readonly Button button=new Button();
+ Point grab;
+ bool saving;
+ public RecordingBar(Rectangle capture,Action stop):base(capture,334,62){
+  Cursor=Cursors.SizeAll;
   int x=area.Left+(area.Width-Width)/2,y=area.Bottom-Height-U(24);
   Location=new Point(x,y);
   foreach(var point in new[]{Location,new Point(x,area.Top+U(16)),new Point(area.Left+U(12),y),new Point(area.Right-Width-U(12),y)}){
    if(!capture.IntersectsWith(new Rectangle(point,Size))){Location=point;break;}
   }
-  using(var path=new GraphicsPath()){
-   int d=U(30);
-   path.AddArc(0,0,d,d,180,90);path.AddArc(Width-d,0,d,d,270,90);
-   path.AddArc(Width-d,Height-d,d,d,0,90);path.AddArc(0,Height-d,d,d,90,90);
-   path.CloseFigure();rounded=new Region(path);
-  }
   button.Bounds=new Rectangle(U(210),U(9),U(114),U(44));
   button.Text="Stop";button.AccessibleName="Stop recording";button.Cursor=Cursors.Hand;
-  button.Font=new Font("Segoe UI",U(17),FontStyle.Bold,GraphicsUnit.Pixel);
-  button.FlatStyle=FlatStyle.Flat;button.FlatAppearance.BorderSize=0;
-  button.BackColor=Color.FromArgb(207,39,68);button.ForeColor=Color.White;
   button.Click+=(s,e)=>stop();Controls.Add(button);
   MouseDown+=(s,e)=>{if(e.Button==MouseButtons.Left){grab=e.Location;Capture=true;}};
   MouseMove+=(s,e)=>{if(Capture&&e.Button==MouseButtons.Left)
@@ -644,32 +741,61 @@ class RecordingBar:Form {
   MouseUp+=(s,e)=>Capture=false;
   timer.Tick+=(s,e)=>Invalidate();timer.Start();ApplyTheme();
  }
- readonly Region rounded;
- public void ApplyTheme(){
-  var t=Theme.Current;BackColor=t.Surface;Region=t.Retro?null:rounded.Clone();
-  t.StyleButton(button);button.BackColor=Color.FromArgb(198,32,62);button.ForeColor=Color.White;
-  button.FlatAppearance.MouseOverBackColor=Color.Crimson;button.FlatAppearance.MouseDownBackColor=Color.Maroon;Invalidate();
+ Font actionFont;
+ public override void ApplyTheme(){
+  base.ApplyTheme();
+  var t=Theme.Current;
+  var font=new Font(t.Face,U(saving?15:17),FontStyle.Bold,GraphicsUnit.Pixel);
+  if(font.Equals(actionFont))font.Dispose();
+  else{
+   button.Font=font;
+   if(actionFont!=null)actionFont.Dispose();
+   actionFont=font;
+  }
+  t.StyleButton(button,!saving&&!t.XP);
+  if(t.Retro||t.XP)button.Region=null;
+  else using(var path=Outline(button.ClientRectangle,U(9)))button.Region=new Region(path);
  }
- public void Saving(){saving=true;timer.Stop();button.Enabled=false;button.Text="Saving…";Invalidate();}
- protected override void Dispose(bool disposing){if(disposing){timer.Dispose();if(rounded!=null)rounded.Dispose();}base.Dispose(disposing);}
+ public void Saving(){
+  saving=true;elapsed.Stop();timer.Stop();button.Enabled=false;
+  button.Text=button.AccessibleName="Saving…";ApplyTheme();
+ }
+ protected override void Dispose(bool disposing){
+  if(disposing){timer.Dispose();if(actionFont!=null)actionFont.Dispose();}
+  base.Dispose(disposing);
+ }
  protected override void OnPaint(PaintEventArgs e){
-  var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
-  for(int i=0;i<6;i++)g.FillEllipse(Brushes.Gray,U(13+i%2*6),U(23+i/2*7),U(3),U(3));
-  g.FillEllipse(saving?Brushes.Gray:Brushes.Crimson,U(37),U(25),U(12),U(12));
-  var t=elapsed.Elapsed;
-  string time=String.Format("{0:00}:{1:00}:{2:00}",(int)t.TotalHours,t.Minutes,t.Seconds);
-  Theme.Current.Edge(g,ClientRectangle);
-  using(var font=new Font(Theme.Current.Face,U(16),FontStyle.Bold,GraphicsUnit.Pixel))
-   TextRenderer.DrawText(g,(saving?"END":"REC")+"   "+time,font,new Rectangle(U(53),0,U(150),Height),Theme.Current.Text,TextFormatFlags.VerticalCenter|TextFormatFlags.HorizontalCenter);
+  base.OnPaint(e);
+  var g=e.Graphics;var t=Theme.Current;
+  var badge=new Rectangle(U(9),U(9),U(83),U(44));
+  var clock=new Rectangle(U(98),U(9),U(105),U(44));
+  var color=t.Retro||t.XP?t.TitleText:t.Accent;
+  if(t.Retro){
+   using(var b=new SolidBrush(t.Title))g.FillRectangle(b,badge);
+   using(var b=new SolidBrush(t.Field))g.FillRectangle(b,clock);
+   t.Edge(g,clock,true);
+  }else if(!t.XP){
+   using(var path=Outline(badge,U(9)))
+   using(var b=new SolidBrush(Theme.Mix(t.Surface,t.Accent,12)))g.FillPath(b,path);
+  }
+  g.SmoothingMode=SmoothingMode.AntiAlias;
+  using(var b=new SolidBrush(Color.FromArgb(160,color)))
+   for(int i=0;i<6;i++)g.FillEllipse(b,U(16+i%2*5),U(23+i/2*7),U(3),U(3));
+  using(var b=new SolidBrush(saving?color:t.Retro||t.XP?Color.FromArgb(255,111,107):t.Accent))
+   g.FillEllipse(b,U(32),U(26),U(10),U(10));
+  LabelText(g,saving?"END":"REC",new Rectangle(U(43),0,U(47),Height),color,15);
+  var span=elapsed.Elapsed;
+  string time=String.Format("{0:00}:{1:00}:{2:00}",(int)span.TotalHours,span.Minutes,span.Seconds);
+  LabelText(g,time,clock,Ink,17);
  }
 }
 
 class Overlay:Form {
- [DllImport("dwmapi.dll")] static extern int DwmFlush();
+ [DllImport("dwmapi.dll")] internal static extern int DwmFlush();
  Rectangle screen,old,bar; protected Rectangle box;
  Point anchor;
  int mode,drag,hover=-1;
- bool quick;
+ bool quick,delayed;
  Bitmap backdrop;
  Action<Rectangle,bool,Bitmap> capture;
  Action settings;
@@ -678,8 +804,8 @@ class Overlay:Form {
  Rectangle[] cells=new Rectangle[7];
  static Color mint{get{return Theme.Current.Accent;}}
  static Color ink{get{return Theme.Current.Surface;}}
- public Overlay(Rectangle bounds,int id,Action<Rectangle,bool,Bitmap> cb,Action options,Bitmap preview=null){
-  screen=bounds;capture=cb;settings=options;mode=id==0?1:id;quick=id!=0;
+ public Overlay(Rectangle bounds,int id,Action<Rectangle,bool,Bitmap> cb,Action options,Bitmap preview=null,bool delayed=false){
+  this.delayed=delayed;screen=bounds;capture=cb;settings=options;mode=id==0?1:id;quick=id!=0;
   FormBorderStyle=FormBorderStyle.None;StartPosition=FormStartPosition.Manual;Bounds=bounds;
   ShowInTaskbar=false;TopMost=true;DoubleBuffered=true;KeyPreview=true;
   backdrop=preview??Cptr.Grab(bounds);
@@ -735,11 +861,15 @@ class Overlay:Form {
   if(quick&&drag!=0)return;
   var hint=new Rectangle((Width-U(360))/2,bar.Y-U(44),U(360),U(34));
   string title=quick?"Drag to "+(mode==1?"capture":"record")+" a region   ·   Esc to cancel":hover>=0&&hover<6?labels[hover]:labels[mode]+"    ·    Enter to "+(mode>2?"record":"capture");
-  Round(g,ink,hint,U(12));Caption(g,title,hint,Theme.Current.Text);
+  var current=Theme.Current;
+  if(current.XP)Theme.Luna(g,hint,current.Title,false,false);
+  else Round(g,current.Retro?current.Title:ink,hint,U(12));
+  Caption(g,title,hint,current.Retro||current.XP?current.TitleText:current.Text);
   if(quick)return;
   Round(g,Color.FromArgb(95,0,0,0),new Rectangle(bar.X-2,bar.Y+3,bar.Width+4,bar.Height+3),U(19));
   Round(g,ink,bar,U(18));
-  foreach(int x in new[]{58,182,307})g.DrawLine(Pens.DimGray,bar.X+U(x),bar.Y+U(17),bar.X+U(x),bar.Bottom-U(17));
+  using(var divider=new Pen(Theme.Mix(ink,current.Text,32)))
+  foreach(int x in new[]{58,182,307})g.DrawLine(divider,bar.X+U(x),bar.Y+U(17),bar.X+U(x),bar.Bottom-U(17));
   for(int i=0;i<7;i++){
    var r=cells[i];int x=r.X+r.Width/2,y=r.Y+r.Height/2;
    var theme=Theme.Current;
@@ -773,7 +903,7 @@ class Overlay:Form {
  void Commit(){
   Rectangle r=RegionMode?box:ClientRectangle;
   if(r.Width<2||r.Height<2)return;
-  Bitmap shot=mode>2?null:backdrop.Clone(r,PixelFormat.Format32bppRgb);r.Offset(screen.Location);Hide();DwmFlush();Close();capture(r,mode>2,shot);
+  Bitmap shot=delayed||mode>2?null:backdrop.Clone(r,PixelFormat.Format32bppRgb);r.Offset(screen.Location);Hide();DwmFlush();Close();capture(r,mode>2,shot);
  }
  protected override void OnKeyDown(KeyEventArgs e){
   if(e.KeyCode==Keys.F2){Close();settings();}
