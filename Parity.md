@@ -9,7 +9,7 @@ Windows code lives in Source and Mac code in macOS/Sources. This baseline compar
 | Capture | Freeze the screenshot preview, resize selections from edges, and support keyboard mode switching. |
 | Screenshot markup | Add crop, blur, pixelation, font and text size controls, swatches, movable toolbar and tool shortcuts. |
 | Video input | Add drop support for existing videos and separate access to the last screenshot and recording. |
-| Video editing | Add clip trimming, blur, pixelation, resizable tracks, scrolling, zoom, range selection, group timing, Match longest and deletion. Align default mark duration and verify audio preservation on export. |
+| Video editing | Add clip trimming, blur, pixelation, resizable tracks, scrolling, zoom, range selection, group timing and Match longest. Align default mark duration and verify audio preservation on export. |
 | Appearance | Mac has all 14 palettes and System. Editor and Settings windows retain Mac controls. Verify title tint, pin, gear, selected tools and palette on macOS. |
 
 ## Export clipboard and notifications
@@ -55,6 +55,16 @@ Shift-click selects a range of annotation rows. Dragging follows the grabbed ins
 Both editors have themed title areas, a per-window pin, a Settings shortcut, quick swatches and a width menu. Windows uses custom title buttons and themed timeline scrollbars. macOS uses the native title area, toolbar and scrolling. The original theme preferences are preserved.
 
 Windows StudioTests checked the layout at two window sizes across all 14 themes, settings dispatch, pinning and scrollbar movement. The Windows frame suppresses the native caption at creation. Live Midnight 95 checks from the outer window edge verified one title bar and working button targets in both editors. Tests also cover native frame styles, top-edge resizing, maximize and restore. The Mac window already uses a single native title area. OverlayThemes passed 14 Stop callbacks and Saving checks. TimelineScrub passed with physical mouse moves filtered from the simulated drags. Mac Swift syntax was checked on Windows. Mac compilation and on-device checks remain open. Full capture while editing, clipboard and export workflows have not been rerun for this change.
+
+## Copying without saving
+
+Both editors support Copy and Ctrl+C on Windows or Command+C on Mac. Text editing retains normal copy behavior. Explicit copy ignores automatic copy preferences. Images are rendered in memory. Videos use a temporary MP4 so file paste still works after the editor closes. A successful video copy removes prior temporary clips older than 24 hours.
+
+Windows EditorCopyTests intercepted the final clipboard write and verified crop, undo, text editing, unsaved state, trim, timed overlays and unchanged originals. FFprobe confirmed audio and video durations. Synthetic recording and stopping with both editors open preserved edits. Real paste into another app is unverified. Mac Swift syntax passed on Windows. Compilation, keyboard routing, clipboard contents, recording and on-device paste checks remain open on Mac.
+
+## Double D to delete
+
+In either editor, two plain D presses within 600 ms delete the selected mark or video track range in one undo step. Text editing keeps its normal key handling. Windows StudioTests exercised single and group deletion, Delete, undo, timeout, auto-repeat, intervening keys, focus, selection changes and text entry. Mac uses a window-scoped AppKit event monitor with the same timing. Swift syntax passed. Mac compilation and on-device keyboard, text and group checks remain unverified. Windows regression checks passed for synthetic recording while editing, Stop, timeline scrubbing and clipboard payloads with the system write intercepted.
 
 ## Verification for each change
 

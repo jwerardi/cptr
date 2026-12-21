@@ -91,9 +91,20 @@ sealed class Movie {
   var data=b.LockBits(new Rectangle(0,0,width,height),ImageLockMode.WriteOnly,b.PixelFormat);
   Marshal.Copy(bytes,0,data.Scan0,bytes.Length);b.UnlockBits(data);return b;
  }
- public string Export(Cut cut,string folder,bool gpu){
+ // Pasting a video uses a file reference. Keep it usable after the editor closes.
+ internal static readonly string ClipboardFolder=Path.Combine(Path.GetTempPath(),"cptr-clipboard");
+ internal static void PruneClipboardVideos(string current){
+  try{
+   foreach(var file in new DirectoryInfo(ClipboardFolder).EnumerateFiles("*.mp4")){
+    Guid id;
+    if(file.FullName!=current&&Guid.TryParseExact(Path.GetFileNameWithoutExtension(file.Name),"N",out id)
+       &&file.LastWriteTimeUtc<DateTime.UtcNow.AddDays(-1))file.Delete();
+   }
+  }catch(IOException){}catch(UnauthorizedAccessException){}
+ }
+ public string Export(Cut cut,string folder,bool gpu,bool temporary=false){
   Directory.CreateDirectory(folder);
-  string name=Path.GetFileNameWithoutExtension(file)+" - edited";
+  string name=temporary?Guid.NewGuid().ToString("N"):Path.GetFileNameWithoutExtension(file)+" - edited";
   string output=Path.Combine(folder,name+".mp4");
   for(int i=2;File.Exists(output);i++)output=Path.Combine(folder,name+" "+i+".mp4");
   var tmp=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"cptr-"+Guid.NewGuid().ToString("N")));
@@ -159,7 +170,7 @@ sealed class VideoEditor:StudioWindow {
  readonly List<Button> modes=new List<Button>();
  readonly StickerLibrary stickers=new StickerLibrary();
  const int StickerMode=8; // Video has no Crop button.
- Button play,export,size,back,forward,delete,swatch;
+ Button play,export,copy,size,back,forward,delete,swatch;
  readonly List<Button> controls=new List<Button>();
  int width=4,selected=-1,firstRow,drag=-1;
  int rangeAnchor=-1,dragRow=-1,downX;
@@ -170,6 +181,7 @@ sealed class VideoEditor:StudioWindow {
  int High{get{return Math.Max(rangeAnchor,selected);}}
  bool Chosen(int i){return i>=Low&&i<=High;}
  void SelectRow(int i,bool extend){
+  CancelDoubleD();
   if(!extend||rangeAnchor<0)rangeAnchor=i;
   selected=i;RefreshUi();
  }
@@ -313,6 +325,7 @@ sealed class VideoEditor:StudioWindow {
   back=Btn("Undo",779,12,64,()=>History(undo,redo));
   forward=Btn("Redo",847,12,64,()=>History(redo,undo));
   delete=Btn("Delete",915,12,84,Remove);
+  delete.AccessibleDescription="Delete selection (Delete or D twice)";
   open=Btn("Open…",0,0,78,()=>openFile(this),false);
   open.Enabled=openFile!=null;
   open.AccessibleDescription="Open an image or video (Ctrl+O)";
@@ -320,7 +333,9 @@ sealed class VideoEditor:StudioWindow {
   Btn("Set in",-1,0,77,()=>{SaveState();cut.left=Math.Min(time,cut.right-MinLen);RefreshUi();});
   Btn("Set out",-1,0,77,()=>{SaveState();cut.right=Math.Max(time,cut.left+MinLen);RefreshUi();});
   Btn("Reset trim",-1,0,100,()=>{SaveState();cut.left=0;cut.right=movie.duration;RefreshUi();});
-  export=Btn("Export MP4",0,0,144,Export);export.BackColor=mint;export.ForeColor=ink;
+  copy=Btn("Copy",0,0,84,()=>Export(true));
+  copy.AccessibleDescription="Copy edited MP4 without saving to captures (Ctrl+C)";
+  export=Btn("Export MP4",0,0,144,()=>Export());export.BackColor=mint;export.ForeColor=ink;
   match=Btn("Match longest",0,0,120,MatchLongest);
   zoomOut=Btn("−",0,0,33,()=>ZoomTo(zoom/2,time));
   zoomIn=Btn("+",0,0,33,()=>ZoomTo(zoom*2,time));
@@ -340,12 +355,12 @@ sealed class VideoEditor:StudioWindow {
  Button Btn(string title,int x,int y,int w,Action action,bool commit=true){
   var b=new Button{Text=title,FlatStyle=FlatStyle.Flat,BackColor=panel,ForeColor=Theme.Current.Text,TabStop=false,Cursor=Cursors.Hand,Bounds=new Rectangle(U(x),U(y),U(w),U(34))};
   b.FlatAppearance.BorderSize=0;
-  b.Click+=(s,e)=>{if(commit)CommitText();if(b!=play&&(commit||playing))Stop();ActiveControl=null;action();};
+  b.Click+=(s,e)=>{CancelDoubleD();if(commit)CommitText();if(b!=play&&(commit||playing))Stop();ActiveControl=null;action();};
   Controls.Add(b);if(x<0)controls.Add(b);return b;
  }
  void LayoutVideo(){
   if(ClientSize.Height<=0||ClientSize.Width<=0||WindowState==FormWindowState.Minimized)return;
-  barBottom=TitleHeight+EditorBar.Arrange(dpi,ClientSize.Width,TitleHeight,modes,swatch,palette,null,size,open,back,forward,delete,null,null,export);
+  barBottom=TitleHeight+EditorBar.Arrange(dpi,ClientSize.Width,TitleHeight,modes,swatch,palette,null,size,open,back,forward,delete,null,null,copy,export);
   int x=U(12);
   foreach(var b in controls){b.Location=new Point(x,Y+U(8));x+=b.Width+U(6);}
   match.Location=new Point(ClientSize.Width-U(134),Y+U(8));
@@ -365,9 +380,9 @@ sealed class VideoEditor:StudioWindow {
   for(int j=0;j<modes.Count;j++)Theme.Current.StyleButton(modes[j],i==j);
   if(mode==1)color=EditorBar.Palette[1];UpdateColor();Invalidate();
  }
- void SaveState(){undo.Push(cut.Clone());redo.Clear();dirty=true;}
+ void SaveState(){undo.Push(cut.Clone());redo.Clear();dirty=true;status="";}
  void History(Stack<Cut> from,Stack<Cut> to){
-  if(from.Count==0)return;to.Push(cut);cut=from.Pop();dirty=true;SelectRow(-1,false);
+  if(from.Count==0)return;to.Push(cut);cut=from.Pop();dirty=true;status="";SelectRow(-1,false);
  }
  void Remove(){if(selected<0)return;SaveState();cut.cues.RemoveRange(Low,High-Low+1);SelectRow(-1,false);}
  void RefreshUi(){
@@ -509,6 +524,7 @@ sealed class VideoEditor:StudioWindow {
  }
  Point Map(Point p){return new Point((int)Limit((p.X-view.X)*(double)movie.w/view.Width,0,movie.w-1),(int)Limit((p.Y-view.Y)*(double)movie.h/view.Height,0,movie.h-1));}
  void Add(){
+  CancelDoubleD();
   SaveState();
   double at=Limit(time,0,movie.duration-MinLen);
   cut.cues.Add(new Cue{art=draft,start=at,end=Math.Min(movie.duration,at+3),order=cut.NextOrder});
@@ -542,6 +558,7 @@ sealed class VideoEditor:StudioWindow {
   PointerDown(e,(ModifierKeys&Keys.Shift)!=0);
  }
  void PointerDown(MouseEventArgs e,bool extend){
+  CancelDoubleD();
   if(busy||manipulation!=null||e.Button!=MouseButtons.Left)return;
   CommitText();ActiveControl=null;
   if(OnDivider(e.Y)){
@@ -697,6 +714,7 @@ sealed class VideoEditor:StudioWindow {
   if(!Capture){edgePan.Stop();splitting=false;drag=-1;if(manipulation!=null){EndManipulation();Invalidate();}}
  }
  protected override bool ProcessCmdKey(ref Message msg,Keys key){
+  if(HandleDoubleD(msg,ref key,selected>=0&&!busy&&text==null&&draft==null&&drag<0&&!splitting&&manipulation==null))return true;
   if(busy)return true;
   if(key==Keys.Escape){
    EndManipulation();
@@ -717,19 +735,30 @@ sealed class VideoEditor:StudioWindow {
   if(key==Keys.Delete){Remove();return true;}
   if(key==(Keys.Control|Keys.Z)){History(undo,redo);return true;}
   if(key==(Keys.Control|Keys.Y)){History(redo,undo);return true;}
+  if(key==(Keys.Control|Keys.C)){Stop();Export(true);return true;}
   if(key==(Keys.Control|Keys.S)){Stop();Export();return true;}
   if(key==Keys.S){modes[StickerMode].PerformClick();return true;}
   if(key>=Keys.D1&&key<=Keys.D8){Choose(key-Keys.D1);return true;}
   return base.ProcessCmdKey(ref msg,key);
  }
- async void Export(){
-  if(busy)return;
-  busy=true;status="Exporting MP4…   Your original file stays unchanged.";
+ async void Export(bool copyOnly=false){
+  if(busy||draft!=null||manipulation!=null||drag>=0||splitting)return;
+  busy=true;status=copyOnly?"Preparing edited MP4 for the clipboard…":"Exporting MP4…   Your original file stays unchanged.";
   foreach(Control c in Controls)if(!(c is Panel))c.Enabled=false;Invalidate();
   try{
-   string path=await Task.Run(()=>movie.Export(cut,folder,true));
-   dirty=false;status="Saved   ·   "+Path.GetFileName(path);saved(path);
-  }catch(Exception ex){status="Export failed";MessageBox.Show(this,ex.Message,"cptr export");}
+   string path=await Task.Run(()=>movie.Export(cut,copyOnly?Movie.ClipboardFolder:folder,true,copyOnly));
+   if(copyOnly){
+    try{Cptr.WriteClipboard(null,path);}
+    catch{try{File.Delete(path);}catch(IOException){}catch(UnauthorizedAccessException){}throw;}
+    status="Edited MP4 copied to clipboard";
+    Movie.PruneClipboardVideos(path);
+   }else{
+    dirty=false;status="Saved   ·   "+Path.GetFileName(path);saved(path);
+   }
+  }catch(Exception ex){
+   status=copyOnly?"Could not copy video":"Export failed";
+   MessageBox.Show(this,ex.Message,status);
+  }
   finally{busy=false;foreach(Control c in Controls)c.Enabled=true;ZoomTo(zoom,time);RefreshUi();}
  }
  protected override void OnFormClosing(FormClosingEventArgs e){

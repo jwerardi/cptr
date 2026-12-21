@@ -6,6 +6,26 @@ cptr was created to be the best screenshot and screen recording tool of all time
 
 ![Video editor in Midnight 95 with two annotation tracks selected](docs/video-editor.png)
 
+## keybinds
+
+| Windows | macOS | Action |
+| --- | --- | --- |
+| Hold Shift+Alt 3s | Hold ⇧⌥ 3s | Capture bar |
+| Shift+Alt+4 | ⇧⌥4 | Capture region |
+| Shift+Alt+5 | ⇧⌥5 | Record region |
+| Ctrl+Shift+Alt+4 | ⌃⇧⌥4 | Delayed screenshot |
+| Ctrl+Shift+Alt+5 | ⌃⇧⌥5 | Delayed recording |
+| Shift+Alt+S / Shift+Alt+4 | ⇧⌥S / ⇧⌥4 | Stop recording |
+| Shift+Alt+EE (within 60s) | ⇧⌥EE (within 60s) | Edit last capture |
+| PP (within 5s) | PP (within 5s) | Edit last capture |
+| Ctrl+O | ⌘O | Open file |
+| Ctrl+C | ⌘C | Copy edit |
+| Delete / dd | Delete / dd | Delete selection |
+| Ctrl+Z | ⌘Z | Undo |
+| Ctrl+Y | ⇧⌘Z | Redo |
+| Shift+click | ⇧+click | Select track range |
+| Esc | Esc | Cancel capture |
+
 ## AI disclosure
 
 

@@ -445,6 +445,9 @@ class Cptr : Form {
   else data.SetFileDropList(new System.Collections.Specialized.StringCollection{path});
   return data;
  }
+ internal static void WriteClipboard(Bitmap image,string path){
+  Clipboard.SetDataObject(ClipboardData(image,path),true,5,40);
+ }
  enum CopyResult {Disabled,Copied,Failed}
  void Edited(string path,Bitmap image){
   Saved(image==null?"Edited video":"Edited screenshot",path,CopyCapture(image,path,true));
@@ -452,7 +455,7 @@ class Cptr : Form {
  CopyResult CopyCapture(Bitmap image,string path,bool edited=false){
   if(!(edited?prefs.CopyEdits:prefs.AutoCopy))return CopyResult.Disabled;
   try{
-   Clipboard.SetDataObject(ClipboardData(image,path),true,5,40);
+   WriteClipboard(image,path);
    return CopyResult.Copied;
   }catch(Exception){return CopyResult.Failed;}
  }

@@ -149,6 +149,22 @@ sealed class Theme {
  // Keep the OS sizing frame and system menu. Only the caption moves into the client area.
 class StudioWindow : Form {
  public Action ShowPreferences;
+ readonly System.Diagnostics.Stopwatch firstD=new System.Diagnostics.Stopwatch();
+ protected void CancelDoubleD(){firstD.Reset();}
+ protected override void OnDeactivate(EventArgs e){
+  CancelDoubleD();
+  base.OnDeactivate(e);
+ }
+ // Translate only a fresh second D to Delete so both paths use the same undo step.
+ protected bool HandleDoubleD(Message msg,ref Keys key,bool canDelete){
+  if(key!=Keys.D||!canDelete){CancelDoubleD();return false;}
+  bool repeat=(msg.LParam.ToInt64()&(1L<<30))!=0;
+  if(repeat){CancelDoubleD();return true;}
+  if(firstD.IsRunning&&firstD.ElapsedMilliseconds<=600){
+   CancelDoubleD();key=Keys.Delete;return false;
+  }
+  firstD.Restart();return true;
+ }
  CaptionStrip strip;
  protected int TitleHeight {get{return strip==null?0:strip.Height;}}
  protected void InstallCaption(float scale,bool editor){
@@ -263,7 +279,7 @@ static class EditorBar {
  public static readonly int[] Widths={1,2,3,4,5,6,8,10,12,16,20,24,32,48};
  public static readonly Color[] Palette={Color.FromArgb(255,74,91),Color.FromArgb(255,212,53),Color.FromArgb(106,239,205),Color.FromArgb(85,163,255),Color.FromArgb(197,139,255),Color.White,Color.Black};
  // Use logical coordinates so the final swatch and width selector line up at fractional DPI.
- public static int Arrange(float scale,int w,int y,System.Collections.Generic.IList<Button> tools,Button picker,System.Collections.Generic.IList<Button> palette,Button font,Button size,Button open,Button undo,Button redo,Button remove,Control grip,Button cancel,Button save){
+ public static int Arrange(float scale,int w,int y,System.Collections.Generic.IList<Button> tools,Button picker,System.Collections.Generic.IList<Button> palette,Button font,Button size,Button open,Button undo,Button redo,Button remove,Control grip,Button cancel,Button copy,Button save){
   Func<int,int> u=n=>(int)Math.Round(n*scale);
   Action<Control,int,int,int,int> put=(c,left,top,width,height)=>c.SetBounds(u(left),y+u(top),u(left+width)-u(left),u(height));
   int widthUnits=(int)(w/scale),right=widthUnits-10;
@@ -287,6 +303,7 @@ static class EditorBar {
   put(size,x+262,sy,80,30);
   put(open,10,cy,85,30);put(undo,106,cy,72,30);put(redo,181,cy,72,30);put(remove,256,cy,84,30);
   if(grip!=null)put(grip,(widthUnits-28)/2,cy,28,30);
+  put(copy,right-(cancel==null?228:300),cy,84,30);
   if(cancel!=null)put(cancel,right-210,cy,90,30);
   put(save,right-(cancel==null?138:116),cy,cancel==null?138:116,30);
   return u(cy+37);

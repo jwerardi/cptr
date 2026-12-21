@@ -46,6 +46,7 @@ static class Icons {
     case "Undo":case "Redo":
      if(key=="Redo"){g.TranslateTransform(20,0);g.ScaleTransform(-1,1);}
      Line(g,p,7,3,2,8,7,13);g.DrawBezier(p,3,8,14,7,17,9,17,16);break;
+    case "Copy":g.DrawRectangle(p,7,7,10,11);Line(g,p,4,13,2,13,2,2,12,2,12,4);break;
     case "Delete":Line(g,p,2,5,18,5);Line(g,p,7,4,7,2,13,2,13,4);Line(g,p,4,5,5,18,15,18,16,5);Line(g,p,8,9,8,14);Line(g,p,12,9,12,14);break;
     case "Cancel":Line(g,p,4,4,16,16);Line(g,p,4,16,16,4);break;
     case "Done":Line(g,p,2,10,8,16,18,4);break;

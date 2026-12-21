@@ -156,7 +156,8 @@ sealed class Markup:StudioWindow {
  readonly StickerLibrary stickers=new StickerLibrary();
  Color ink{get{return Theme.Current.Surface;}}
  Color mint{get{return Theme.Current.Accent;}}
- Button doneButton,cancelButton,remove;
+ Button doneButton,cancelButton,remove,copy;
+ readonly Timer copyNotice=new Timer{Interval=2200};
  Label handle;
  readonly float dpi;
  readonly ToolTip tips=new ToolTip();
@@ -239,6 +240,10 @@ sealed class Markup:StudioWindow {
    if(selected<0||draft!=null||manipulation!=null)return;
    doc.Change(selected,null);selected=-1;RefreshBar();
   });
+  tips.SetToolTip(remove,"Delete selection   ·   Delete or D twice");
+  copy=AddButton("Copy",0,0,84,30,CopyEdit);
+  tips.SetToolTip(copy,"Copy edited image without saving   ·   Ctrl+C");
+  copyNotice.Tick+=(s,e)=>{copyNotice.Stop();Invalidate();};
   cancelButton=AddButton("Cancel",616,49,80,35,Close);
   var save=AddButton("Done   ↵",700,49,82,35,Finish);
   doneButton=save;
@@ -308,7 +313,7 @@ sealed class Markup:StudioWindow {
  }
  Button AddButton(string caption,int x,int y,int w,int h,Action click,bool commit=true){
   var b=new Button{Bounds=new Rectangle(x,y,w,h),Text=caption,FlatStyle=FlatStyle.Flat,BackColor=Color.FromArgb(46,55,72),ForeColor=Color.White,Font=new Font("Segoe UI",9,FontStyle.Bold),TabStop=false,Cursor=Cursors.Hand,UseVisualStyleBackColor=false};
-  b.FlatAppearance.BorderSize=0;b.Click+=(s,e)=>{if(commit)CommitText();click();if(!IsDisposed&&entry==null)ActiveControl=null;};
+  b.FlatAppearance.BorderSize=0;b.Click+=(s,e)=>{CancelDoubleD();if(commit)CommitText();click();if(!IsDisposed&&entry==null)ActiveControl=null;};
   tools.Controls.Add(b);return b;
  }
  void RefreshBar(){
@@ -330,6 +335,7 @@ sealed class Markup:StudioWindow {
  }
  static bool Dark(Color c){return 299*c.R+587*c.G+114*c.B<145000;}
  void SelectMode(Mark m){
+  CancelDoubleD();
   selected=-1;
   mode=m;if(m==Mark.Highlight)color=colors[1].BackColor;
   RefreshBar();
@@ -337,7 +343,7 @@ sealed class Markup:StudioWindow {
  void Fit(){
   if(ClientSize.Width<=0||WindowState==FormWindowState.Minimized)return;
   tools.SuspendLayout();
-  barHeight=EditorBar.Arrange(dpi,ClientSize.Width,0,modes,picker,colors,fontChoice,thickness,open,undo,redo,remove,handle,cancelButton,doneButton);
+  barHeight=EditorBar.Arrange(dpi,ClientSize.Width,0,modes,picker,colors,fontChoice,thickness,open,undo,redo,remove,handle,cancelButton,copy,doneButton);
   tools.Bounds=new Rectangle(0,bottom?ClientSize.Height-barHeight-34:TitleHeight,ClientSize.Width,barHeight);
   tools.ResumeLayout();
   int top=TitleHeight+barHeight+5,h=Math.Max(1,ClientSize.Height-top-39);
@@ -370,7 +376,7 @@ sealed class Markup:StudioWindow {
    using(var brush=new SolidBrush(ink))g.FillRectangle(brush,footer);
    Theme.Current.Edge(g,footer,true);
   }
-  TextRenderer.DrawText(g,doc.image.Width+" × "+doc.image.Height+"     /     "+hint+"     /     Ctrl+Z undo   ·   Enter saves a copy",Font,new Rectangle(0,ClientSize.Height-33,ClientSize.Width,28),Theme.Current.Muted,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);
+  TextRenderer.DrawText(g,copyNotice.Enabled?"Edited image copied to clipboard":doc.image.Width+" × "+doc.image.Height+"     /     "+hint+"     /     Ctrl+Z undo   ·   Enter saves a copy",Font,new Rectangle(0,ClientSize.Height-33,ClientSize.Width,28),Theme.Current.Muted,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);
  }
  Point Map(Point p){
   return new Point(Math.Max(0,Math.Min(doc.image.Width-1,(int)((p.X-canvas.X)/scale))),Math.Max(0,Math.Min(doc.image.Height-1,(int)((p.Y-canvas.Y)/scale))));
@@ -379,6 +385,7 @@ sealed class Markup:StudioWindow {
   CanvasDown(e,ModifierKeys);
  }
  void CanvasDown(MouseEventArgs e,Keys keys){
+  CancelDoubleD();
   if(e.Button!=MouseButtons.Left||!canvas.Contains(e.Location)||draft!=null&&entry==null||manipulation!=null)return;
   CommitText();
   var point=Map(e.Location);
@@ -454,6 +461,7 @@ sealed class Markup:StudioWindow {
   if(forward)doc.Redo();else doc.Undo();Fit();RefreshBar();
  }
  protected override bool ProcessCmdKey(ref Message msg,Keys key){
+  if(HandleDoubleD(msg,ref key,selected>=0&&entry==null&&draft==null&&manipulation==null))return true;
   if(manipulation!=null){
    if(key==Keys.Escape){EndManipulation();Capture=false;Invalidate();}
    return true;
@@ -470,12 +478,21 @@ sealed class Markup:StudioWindow {
   }
   if(key==Keys.Enter){if(entry!=null)CommitText();else if(draft==null)Finish();return true;}
   if(entry==null&&draft==null){
+   if(key==(Keys.Control|Keys.C)){CopyEdit();return true;}
    if(key==(Keys.Control|Keys.Z)){History(false);return true;}
    if(key==Keys.S){modes[9].PerformClick();return true;}
    if(key==(Keys.Control|Keys.Y)||key==(Keys.Control|Keys.Shift|Keys.Z)){History(true);return true;}
    if(key>=Keys.D1&&key<=Keys.D9){SelectMode((Mark)(key-Keys.D1));return true;}
   }
   return base.ProcessCmdKey(ref msg,key);
+ }
+ void CopyEdit(){
+  if(draft!=null||manipulation!=null)return;
+  copyNotice.Stop();
+  try{
+   Cptr.WriteClipboard(doc.image,null);
+   copyNotice.Start();Invalidate();
+  }catch(Exception ex){MessageBox.Show(this,ex.Message,"Could not copy image");}
  }
  void Finish(){
   try{string edited=doc.Save(path);saved(edited,doc.image);done=true;Close();}
@@ -486,5 +503,5 @@ sealed class Markup:StudioWindow {
    e.Cancel=MessageBox.Show(this,"Discard your edits? The original screenshot will stay saved.","cptr",MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes;
   base.OnFormClosing(e);
  }
- protected override void Dispose(bool disposing){if(disposing){EndManipulation();stickers.Dispose();choices.Dispose();tips.Dispose();if(entryFont!=null)entryFont.Dispose();if(doc!=null)doc.Dispose();}base.Dispose(disposing);}
+ protected override void Dispose(bool disposing){if(disposing){copyNotice.Dispose();EndManipulation();stickers.Dispose();choices.Dispose();tips.Dispose();if(entryFont!=null)entryFont.Dispose();if(doc!=null)doc.Dispose();}base.Dispose(disposing);}
 }

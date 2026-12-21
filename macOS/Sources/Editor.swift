@@ -110,9 +110,46 @@ private struct Ink: NSViewRepresentable {
     let marks: [Mark]
     let pixels: CGSize
     let selected: UUID?
+    let deleteSelection: (() -> Void)?
     let pointer: (CGPoint, NSEvent.ModifierFlags, Int, CGFloat) -> Void
     final class Surface: NSView {
-        var selected: UUID?
+        var selected: UUID? {
+            didSet { if selected != oldValue { firstD = nil } }
+        }
+        var deleteSelection: (() -> Void)?
+        private var monitor: Any?
+        private var firstD: TimeInterval?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
+            NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+            firstD = nil
+            guard let window else { return }
+            NotificationCenter.default.addObserver(self, selector: #selector(cancelPair(_:)),
+                name: NSWindow.didResignKeyNotification, object: window)
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged, .leftMouseDown, .rightMouseDown]) { [weak self] event in
+                guard let self else { return event }
+                return self.handleKey(event)
+            }
+        }
+        @objc private func cancelPair(_ notification: Notification) { firstD = nil }
+        private func handleKey(_ event: NSEvent) -> NSEvent? {
+            let previous = firstD
+            firstD = nil
+            guard event.type == .keyDown, let window, window.isKeyWindow, event.window === window,
+                  !(window.firstResponder is NSTextView), let deleteSelection,
+                  event.modifierFlags.intersection([.control, .command, .option, .shift]).isEmpty else { return event }
+            if event.keyCode == 51 || event.keyCode == 117 {
+                if !event.isARepeat { deleteSelection() }
+                return nil
+            }
+            guard event.charactersIgnoringModifiers?.lowercased() == "d" else { return event }
+            if !event.isARepeat {
+                if let previous, event.timestamp - previous <= 0.6 { deleteSelection() }
+                else { firstD = event.timestamp }
+            }
+            return nil
+        }
         var pointer: ((CGPoint, NSEvent.ModifierFlags, Int, CGFloat) -> Void)?
         private func send(_ event: NSEvent, _ phase: Int) {
             guard bounds.width > 0, pixels.width > 0 else { return }
@@ -122,7 +159,10 @@ private struct Ink: NSViewRepresentable {
             let raw = CGPoint(x: p.x/scale, y: p.y/scale)
             pointer?(phase == 0 ? pt : raw,event.modifierFlags,phase,scale)
         }
-        override func mouseDown(with event: NSEvent) { send(event,0) }
+        override func mouseDown(with event: NSEvent) {
+            if window?.firstResponder is NSTextView { window?.makeFirstResponder(nil) }
+            send(event,0)
+        }
         override func mouseDragged(with event: NSEvent) { send(event,1) }
         override func mouseUp(with event: NSEvent) { send(event,2) }
         override func rightMouseDown(with event: NSEvent) {
@@ -144,6 +184,7 @@ private struct Ink: NSViewRepresentable {
     func updateNSView(_ view: Surface, context: Context) {
         view.pointer = pointer
         view.selected = selected
+        view.deleteSelection = deleteSelection
         view.marks = marks
         view.pixels = pixels
         view.needsDisplay = true
@@ -251,11 +292,13 @@ struct Editor: View {
                 Button("Redo", systemImage: "arrow.uturn.forward") {
                     if let state = undone.popLast() { history.append(marks); marks = state; selected = nil; trackAnchor = nil }
                 }.disabled(undone.isEmpty).keyboardShortcut("z", modifiers: [.command,.shift])
-                Button("Delete", systemImage: "trash") {
-                    if let id = selected { remember(); marks.removeAll { $0.id == id }; selected = nil; trackAnchor = nil }
-                }.disabled(selected == nil || (trackRange?.count ?? 0) > 1)
+                Button("Delete", systemImage: "trash", action: removeSelection)
+                    .disabled(!canDelete).help("Delete selection · Delete or D twice")
                 Spacer()
                 Text(notice).lineLimit(2).font(.caption)
+                Button("Copy", systemImage: "doc.on.doc") { save(copyOnly: true) }
+                    .keyboardShortcut("c").disabled(busy)
+                    .help("Copy the current edit without saving to Captures")
                 Button(player == nil ? "Done" : "Export MP4", systemImage: "square.and.arrow.down") { save() }
                     .buttonStyle(.borderedProminent).disabled(busy)
             }
@@ -272,7 +315,8 @@ struct Editor: View {
                     if let photo { Image(nsImage: photo).resizable() }
                     if let player { VideoPlayer(player: player).allowsHitTesting(false) }
                     Ink(marks: visible, pixels: pixels,
-                        selected: playing ? nil : (manipulation?.source.id ?? selected), pointer: pointer)
+                        selected: playing ? nil : (manipulation?.source.id ?? selected),
+                        deleteSelection: canDelete ? removeSelection : nil, pointer: pointer)
                 }.frame(width: pixels.width * scale, height: pixels.height * scale)
                     .dropDestination(for: URL.self) { urls, point in
                         player?.pause()
@@ -406,6 +450,17 @@ struct Editor: View {
             manipulation = nil
         }
     }
+    private var canDelete: Bool {
+        selected != nil && !busy && !pickerOpen && draft == nil && manipulation == nil && trackDrag == nil
+    }
+    private func removeSelection() {
+        guard canDelete, let range = trackRange else { return }
+        remember()
+        marks.removeSubrange(range)
+        selected = nil
+        trackAnchor = nil
+        notice = ""
+    }
     private var trackRange: ClosedRange<Int>? {
         guard let i = marks.firstIndex(where: { $0.id == selected }) else { return nil }
         let anchor = marks.firstIndex(where: { $0.id == trackAnchor }) ?? i
@@ -536,12 +591,24 @@ struct Editor: View {
             }
         }
     }
-    private func save() {
+    private func save(copyOnly: Bool = false) {
+        guard !busy, draft == nil, manipulation == nil, trackDrag == nil else { return }
+        if copyOnly, let field = NSApp.keyWindow?.firstResponder as? NSTextView, field.isFieldEditor {
+            field.copy(nil)
+            return
+        }
         player?.pause()
         do {
-            let file = try Files.next(photo == nil ? "mp4" : "png", edited: true)
             if let photo {
                 guard let image = Mark.render(ordered, size: pixels, base: photo) else { throw CocoaError(.fileWriteUnknown) }
+                if copyOnly {
+                    let board = NSPasteboard.general
+                    let bitmap = NSImage(cgImage: image, size: pixels)
+                    board.clearContents()
+                    notice = board.writeObjects([bitmap]) ? "Edited image copied" : "Couldn’t copy image"
+                    return
+                }
+                let file = try Files.next("png", edited: true)
                 try Files.png(image, to: file)
                 done(file)
                 return
@@ -558,15 +625,26 @@ struct Editor: View {
                 for (start,end,ink) in overlays where t >= start && t <= end { frame = ink.composited(over: frame) }
                 request.finish(with: frame, context: nil)
             })
+            let file = try copyOnly ? Files.temporaryMovie() : Files.next("mp4", edited: true)
             export.outputURL = file
             export.outputFileType = .mp4
             busy = true
-            notice = "Exporting…"
+            notice = copyOnly ? "Preparing MP4 for the clipboard…" : "Exporting…"
             export.exportAsynchronously {
                 DispatchQueue.main.async {
                     busy = false
-                    if export.status == .completed { done(file) }
-                    else { notice = export.error?.localizedDescription ?? "Export cancelled" }
+                    if export.status != .completed {
+                        if copyOnly { try? FileManager.default.removeItem(at: file) }
+                        notice = export.error?.localizedDescription ?? "Export cancelled"
+                    } else if !copyOnly {
+                        done(file)
+                    } else if Files.copy(file) {
+                        notice = "Edited MP4 copied"
+                        Files.pruneClipboardMovies(keeping: file)
+                    } else {
+                        try? FileManager.default.removeItem(at: file)
+                        notice = "Couldn’t copy video"
+                    }
                 }
             }
         } catch { notice = error.localizedDescription }

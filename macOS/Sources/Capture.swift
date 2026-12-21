@@ -20,12 +20,29 @@ enum Files {
         }
         try data.write(to: url, options: .atomic)
     }
-    static func copy(_ url: URL) {
+    static func temporaryMovie() throws -> URL {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("cptr-clipboard", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder.appendingPathComponent(UUID().uuidString + ".mp4")
+    }
+    static func pruneClipboardMovies(keeping current: URL) {
+        let manager = FileManager.default
+        let folder = current.deletingLastPathComponent()
+        guard let files = try? manager.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey]) else { return }
+        for file in files where file != current && file.pathExtension == "mp4" {
+            guard UUID(uuidString: file.deletingPathExtension().lastPathComponent) != nil,
+                  let info = try? file.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey]),
+                  info.isRegularFile == true, let date = info.contentModificationDate,
+                  date.timeIntervalSinceNow < -86400 else { continue }
+            try? manager.removeItem(at: file)
+        }
+    }
+    @discardableResult static func copy(_ url: URL) -> Bool {
         let board = NSPasteboard.general
         board.clearContents()
         if url.pathExtension == "png", let image = NSImage(contentsOf: url) {
-            board.writeObjects([image])
-        } else { board.writeObjects([url as NSURL]) }
+            return board.writeObjects([image])
+        } else { return board.writeObjects([url as NSURL]) }
     }
 }
 

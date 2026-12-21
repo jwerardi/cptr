@@ -46,6 +46,45 @@ class StudioTests {
    foreach(var other in controls)if(other!=b)Check(!b.Bounds.IntersectsWith(other.Bounds),"overlap "+b.Text+" "+other.Text);
   }
  }
+ const BindingFlags Private=BindingFlags.Instance|BindingFlags.NonPublic;
+ static object Invoke(Form f,string method,params object[] args){
+  return f.GetType().GetMethod(method,Private).Invoke(f,args);
+ }
+ static bool Press(Form f,Keys key=Keys.D,bool repeat=false){
+  var msg=Message.Create(f.Handle,0x100,(IntPtr)(int)key,(IntPtr)(repeat?1<<30:0));
+  return key==Keys.D?f.PreProcessMessage(ref msg):(bool)Invoke(f,"ProcessCmdKey",msg,key);
+ }
+ static void DeleteChecks(Markup photo,VideoEditor video){
+  var doc=(CanvasHistory)typeof(Markup).GetField("doc",Private).GetValue(photo);
+  var selected=typeof(Markup).GetField("selected",Private);
+  var mark=new Stroke{tool=Mark.Box,color=Color.Red,width=2};
+  mark.points.Add(new Point(20,20));mark.points.Add(new Point(60,60));
+  doc.Add(mark);
+  Press(photo);Press(photo);Check(doc.Items.Count==1,"no selection");
+  selected.SetValue(photo,0);
+  Press(photo);Press(photo,Keys.D,true);Check(doc.Items.Count==1,"held D");
+  Press(photo);System.Threading.Thread.Sleep(660);Press(photo);Check(doc.Items.Count==1,"slow pair");
+  Press(photo,Keys.X);Press(photo);Check(doc.Items.Count==1,"intervening key");
+  Press(photo,Keys.Control|Keys.D);Press(photo);Check(doc.Items.Count==1,"modified D");
+  Invoke(photo,"OnDeactivate",EventArgs.Empty);
+  Press(photo);Check(doc.Items.Count==1,"lost focus");
+  Press(photo);Check(doc.Items.Count==0,"delete photo mark");
+  Press(photo,Keys.Control|Keys.Z);Check(doc.Items.Count==1,"undo dd");
+  selected.SetValue(photo,0);Press(photo,Keys.Delete);Check(doc.Items.Count==0,"Delete key");
+  Invoke(photo,"SelectMode",Mark.Text);Invoke(photo,"BeginStroke",new Point(10,10));
+  Check(!Press(photo)&&!Press(photo),"text entry");Press(photo,Keys.Escape);
+  var cutField=typeof(VideoEditor).GetField("cut",Private);
+  var cut=(Cut)cutField.GetValue(video);
+  for(int i=0;i<4;i++)cut.cues.Add(new Cue{art=mark,start=i,end=i+2});
+  Invoke(video,"SelectRow",0,false);Press(video);
+  Invoke(video,"SelectRow",1,false);Invoke(video,"SelectRow",3,true);Press(video);
+  Check(cut.cues.Count==4,"new selection cancels first D");
+  Press(video);Check(cut.cues.Count==1&&cut.cues[0].start==0,"delete track range");
+  Press(video,Keys.Control|Keys.Z);Check(((Cut)cutField.GetValue(video)).cues.Count==4,"undo range");
+  Invoke(video,"SelectRow",2,false);Press(video);Press(video);
+  Check(((Cut)cutField.GetValue(video)).cues.Count==3,"single video mark");
+  Console.WriteLine("Double D, repeat, timeout, focus, text, selection, group deletion and undo passed");
+ }
  [STAThread] static void Main(string[] args){
   Application.EnableVisualStyles();
   Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
@@ -90,6 +129,7 @@ class StudioTests {
     }
     window.Hide();
    }
+   DeleteChecks(photo,movie);
   }
   Console.WriteLine("Studio caption actions, theme changes and toolbar layout passed");
  }
