@@ -1,6 +1,7 @@
 import SwiftUI
 import AVKit
 import CoreImage
+import UniformTypeIdentifiers
 
 struct Mark: Identifiable {
     let id = UUID()
@@ -15,6 +16,7 @@ struct Mark: Identifiable {
     var page: CGSize = .zero
     var order = 0
     var placed: CGRect?
+    var angle: CGFloat = 0
     var resizedFont: CGFloat?
     var fontPixels: CGFloat { resizedFont ?? (width * 5 + 12) }
     var stickerRect: CGRect? {
@@ -25,6 +27,9 @@ struct Mark: Identifiable {
 
     func draw() {
         if let sticker, let rect = stickerRect {
+            NSGraphicsContext.saveGraphicsState()
+            defer { NSGraphicsContext.restoreGraphicsState() }
+            NSGraphicsContext.current?.cgContext.concatenate(stickerTransform)
             sticker.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
             return
         }
@@ -71,7 +76,7 @@ struct Mark: Identifiable {
         guard let first = points.first else { throw CocoaError(.fileWriteUnknown) }
         var area = CGRect(origin: first, size: CGSize(width: 1, height: 1))
         if let rect = stickerRect {
-            area = rect
+            area = rect.applying(stickerTransform)
         } else if tool == "Text" {
             area.size = (text as NSString).size(withAttributes: [.font: NSFont.boldSystemFont(ofSize: fontPixels)])
         } else {
@@ -114,7 +119,8 @@ private struct Ink: NSViewRepresentable {
             let p = convert(event.locationInWindow, from: nil)
             let scale = bounds.width/pixels.width
             let pt = CGPoint(x: min(pixels.width,max(0,p.x/scale)), y: min(pixels.height,max(0,p.y/scale)))
-            pointer?(pt,event.modifierFlags,phase,scale)
+            let raw = CGPoint(x: p.x/scale, y: p.y/scale)
+            pointer?(phase == 0 ? pt : raw,event.modifierFlags,phase,scale)
         }
         override func mouseDown(with event: NSEvent) { send(event,0) }
         override func mouseDragged(with event: NSEvent) { send(event,1) }
@@ -179,8 +185,15 @@ struct Editor: View {
         var moved = false
     }
 
-    init(url: URL) throws {
-        if url.pathExtension == "png", let image = NSImage(contentsOf: url), let rep = image.representations.first {
+    @AppStorage("overlayAppearance") private var appearance = "System"
+    @State private var pinned = false
+    private var theme: OverlayTheme { OverlayTheme(appearance) }
+    private let preferences: () -> Void
+    private let openFile: () -> Void
+    init(url: URL, preferences: @escaping () -> Void, openFile: @escaping () -> Void) throws {
+        self.preferences = preferences
+        self.openFile = openFile
+        if UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true, let image = NSImage(contentsOf: url), let rep = image.representations.first {
             photo = image
             pixels = CGSize(width: rep.pixelsWide, height: rep.pixelsHigh)
             player = nil
@@ -195,27 +208,63 @@ struct Editor: View {
             duration = asset.duration.seconds
         }
     }
-    var body: some View {
-        VStack(spacing: 12) {
-            HStack {
+    private var toolRow: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 3) {
                 ForEach(tools.indices, id: \.self) { index in
                     Button { sticker = nil; tool = index } label: { Label(tools[index], systemImage: icons[index]) }
-                        .foregroundStyle(sticker == nil && tool == index ? Color.accentColor : Color.primary)
+                        .buttonStyle(StudioButton(theme: theme, selected: sticker == nil && tool == index))
                 }
                 Button("Stickers", systemImage: "face.smiling") { player?.pause(); pickerOpen = true }
-                    .foregroundStyle(sticker != nil ? Color.accentColor : Color.primary)
+                    .buttonStyle(StudioButton(theme: theme, selected: sticker != nil))
                     .popover(isPresented: $pickerOpen) {
                         StickerPicker { image in
                             sticker = image
                             pickerOpen = false
-                            notice = "Click to place or drag from the center to size."
+                            notice = "Click to place · Shift-drag a sticker to rotate and scale"
                         }
                     }
                 ColorPicker("Color", selection: $color, supportsOpacity: false).labelsHidden().disabled(sticker != nil)
+                HStack(spacing: 2) {
+                    ForEach([Color.red, .yellow, .mint, .blue, .purple, .white, .black], id: \.self) { swatch in
+                        Button { color = swatch } label: {
+                            swatch.frame(width: 17, height: 19)
+                                .overlay { if color == swatch { Image(systemName: "checkmark").font(.caption).foregroundStyle(swatch == .white || swatch == .yellow ? Color.black : .white) } }
+                        }.buttonStyle(.plain).accessibilityLabel(Text(swatch.description))
+                    }
+                }.disabled(sticker != nil)
                 Picker("Width", selection: $width) {
-                    ForEach([2,4,6,8,12,16,24], id: \.self) { n in Text("\(n) px").tag(Double(n)) }
+                    ForEach([1,2,3,4,5,6,8,10,12,16,20,24,32,48], id: \.self) { n in Text("\(n) px").tag(Double(n)) }
                 }.labelsHidden().frame(width: 82).disabled(sticker != nil)
             }
+        }.fixedSize(horizontal: false, vertical: true)
+    }
+    private var commands: some View {
+            HStack {
+                Button("Open…", systemImage: "folder") {
+                    player?.pause()
+                    openFile()
+                }.keyboardShortcut("o").disabled(busy)
+                Button("Undo", systemImage: "arrow.uturn.backward") {
+                    if let state = history.popLast() { undone.append(marks); marks = state; selected = nil; trackAnchor = nil }
+                }.disabled(history.isEmpty).keyboardShortcut("z")
+                Button("Redo", systemImage: "arrow.uturn.forward") {
+                    if let state = undone.popLast() { history.append(marks); marks = state; selected = nil; trackAnchor = nil }
+                }.disabled(undone.isEmpty).keyboardShortcut("z", modifiers: [.command,.shift])
+                Button("Delete", systemImage: "trash") {
+                    if let id = selected { remember(); marks.removeAll { $0.id == id }; selected = nil; trackAnchor = nil }
+                }.disabled(selected == nil || (trackRange?.count ?? 0) > 1)
+                Spacer()
+                Text(notice).lineLimit(2).font(.caption)
+                Button(player == nil ? "Done" : "Export MP4", systemImage: "square.and.arrow.down") { save() }
+                    .buttonStyle(.borderedProminent).disabled(busy)
+            }
+            .buttonStyle(StudioButton(theme: theme))
+    }
+    var body: some View {
+        VStack(spacing: 6) {
+            toolRow
+            commands
             if sticker == nil && tool == 5 { TextField("Annotation", text: $text) }
             GeometryReader { geo in
                 let scale = max(0.001, min(geo.size.width / pixels.width, geo.size.height / pixels.height))
@@ -244,22 +293,19 @@ struct Editor: View {
                     .clipped().frame(maxWidth: .infinity, maxHeight: .infinity)
             }.background(Color.black)
             if let player { timing(player) }
-            HStack {
-                Button("Undo", systemImage: "arrow.uturn.backward") {
-                    if let state = history.popLast() { undone.append(marks); marks = state; selected = nil; trackAnchor = nil }
-                }.disabled(history.isEmpty).keyboardShortcut("z")
-                Button("Redo", systemImage: "arrow.uturn.forward") {
-                    if let state = undone.popLast() { history.append(marks); marks = state; selected = nil; trackAnchor = nil }
-                }.disabled(undone.isEmpty).keyboardShortcut("z", modifiers: [.command,.shift])
-                Button("Delete", systemImage: "trash") {
-                    if let id = selected { remember(); marks.removeAll { $0.id == id }; selected = nil; trackAnchor = nil }
-                }.disabled(selected == nil || (trackRange?.count ?? 0) > 1)
-                Spacer()
-                Text(notice).lineLimit(2).font(.caption)
-                Button("Save a copy", systemImage: "square.and.arrow.down") { save() }
-                    .buttonStyle(.borderedProminent).disabled(busy)
+        }.padding(8).frame(minWidth: 950, minHeight: 480)
+        .background(theme.surface)
+        .background(StudioChrome(theme: theme, pinned: pinned))
+        .preferredColorScheme(theme.studioScheme)
+        .tint(theme.accent)
+        .toolbar {
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button { pinned.toggle() } label: {
+                    Image(systemName: pinned ? "pin.fill" : "pin")
+                }.help("Always on top")
+                Button(action: preferences) { Image(systemName: "gearshape") }.help("Settings")
             }
-        }.padding().frame(minWidth: 950, minHeight: 480)
+        }
         .onAppear {
             if let player, observer == nil {
                 observer = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1,timescale: 30), queue: .main) { value in
@@ -292,6 +338,7 @@ struct Editor: View {
         marks.append(mark)
         trackAnchor = nil
         selected = mark.id
+        if mark.sticker != nil { notice = "Shift-drag to rotate and scale" }
     }
     private func focus(_ item: Mark, changed: Bool) {
         guard let i = marks.firstIndex(where: { $0.id == item.id }) else { return }
@@ -303,13 +350,15 @@ struct Editor: View {
         }
         trackAnchor = nil
         selected = item.id
-        notice = "Drag to move · Control-drag to resize · Option-click behind"
+        notice = item.sticker == nil ? "Drag to move · Control-drag to resize · Option-click behind" :
+            "Drag to move · Shift-drag to rotate and scale · Control-drag to resize"
     }
     private func newMark(at point: CGPoint) -> Mark {
         Mark(points: [point], tool: sticker == nil ? tools[tool] : "Sticker", color: NSColor(color), width: width, text: text,
              start: min(time, max(0,duration-0.1)), end: duration, sticker: sticker, page: pixels)
     }
-    private func pointer(_ point: CGPoint, flags: NSEvent.ModifierFlags, phase: Int, scale: CGFloat) {
+    private func pointer(_ raw: CGPoint, flags: NSEvent.ModifierFlags, phase: Int, scale: CGFloat) {
+        let point = manipulation?.twist == true ? raw : CGPoint(x: min(pixels.width,max(0,raw.x)), y: min(pixels.height,max(0,raw.y)))
         if phase == 0 {
             player?.pause()
             playing = false
@@ -322,12 +371,14 @@ struct Editor: View {
             var target: Mark?
             if resize || move, let current = candidates.first(where: { $0.id == selected }) {
                 let d = current.margin + pad*2
-                if current.frame.insetBy(dx: -d,dy: -d).contains(point) { target = current }
+                if current.frame.insetBy(dx: -d,dy: -d).contains(point.applying(current.stickerTransform.inverted())) { target = current }
             }
             if target == nil { target = candidates.first { $0.hit(point, tolerance: pad) } }
             if target == nil { target = candidates.first { ($0.tool == "Box" || $0.tool == "Oval") && $0.frame.contains(point) } }
             if let target {
-                manipulation = Manipulation(source: target, start: point, threshold: (move || resize) ? 1 : 4/scale, resize: resize)
+                let twist = move && !resize && target.sticker != nil
+                let threshold: CGFloat = twist ? 2/scale : (move || resize) ? 1 : 4/scale
+                manipulation = Manipulation(source: target, start: point, threshold: threshold, resize: resize, twist: twist)
                 draft = target
             } else {
                 selected = nil
@@ -337,8 +388,13 @@ struct Editor: View {
             }
             return
         }
-        if let drag = manipulation {
-            draft = drag.changed(to: point)
+        if var drag = manipulation {
+            let next = drag.changed(to: point)
+            draft = next
+            if drag.twist {
+                notice = "\(Int((next.angle * 180 / .pi).rounded()))° · \(Int(next.frame.width.rounded())) × \(Int(next.frame.height.rounded())) px"
+            }
+            manipulation = drag
         } else { draft?.points.append(point) }
         if phase == 2 {
             if let draft {

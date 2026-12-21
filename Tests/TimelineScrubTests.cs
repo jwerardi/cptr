@@ -2,6 +2,11 @@ using System;
 using System.Reflection;
 using System.Windows.Forms;
 class TimelineScrubTests{
+ // The hidden test form captures the real desktop pointer during synthetic drags.
+ // Keep physical mouse events from overwriting the coordinates supplied by Sweep.
+ sealed class IgnorePhysicalMoves:IMessageFilter {
+  public bool PreFilterMessage(ref Message m){return m.HWnd==f.Handle&&m.Msg==0x200;}
+ }
  static VideoEditor f;
  static Type t=typeof(VideoEditor);
  static BindingFlags flags=BindingFlags.NonPublic|BindingFlags.Instance;
@@ -20,7 +25,7 @@ class TimelineScrubTests{
    double target=from+(to-from)*sw.ElapsedMilliseconds/700.0;
    Call("OnMouseMove",Mouse(2,At(target)));
    Application.DoEvents();
-   if(Math.Abs((double)Get("time")-target)>.04)throw new Exception("Playhead snapped away from grab");
+   if(Math.Abs((double)Get("time")-target)>.04)throw new Exception("Playhead snapped away from grab: "+Get("time")+" expected "+target+" drag "+Get("drag"));
    var b=(System.Drawing.Bitmap)Get("frame");
    if(b!=null){
     var c=b.GetPixel(10,10);
@@ -33,6 +38,7 @@ class TimelineScrubTests{
  }
  [STAThread] static void Main(string[] args){
   using(f=new VideoEditor(Movie.Open(args[0]),"work",p=>{})){
+   Application.AddMessageFilter(new IgnorePhysicalMoves());
    var cut=(Cut)Get("cut");
    for(int i=0;i<3;i++)cut.cues.Add(new Cue{start=3+i*.5,end=5+i*.5,art=new Stroke{tool=Mark.Box}});
    Click(1,30,false);Click(3,30,true);

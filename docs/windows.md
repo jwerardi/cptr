@@ -23,6 +23,8 @@ cptr uses the display under the pointer. Captures stay on one display. During re
 
 ## cptr Markup
 
+Click **Open…** or press **Ctrl+O** in either editor. The picker starts in the capture folder from Settings. Choose an image or video to open it in its own editor. A file already open comes back to the front with its edits intact.
+
 For 60 seconds after a screenshot or recording saves, hold Shift+Alt and tap E twice within 600 ms to open the latest capture in its editor. You can type or switch apps before using it. Repeating the shortcut brings an open editor forward. Another capture restarts the minute. Edited exports leave the target unchanged. Change **Edit last (double-tap)** in Settings or clear it to disable this shortcut. If an existing shortcut already uses Shift+Alt+E, it keeps priority on upgrade.
 
 After a screenshot, release the shortcut keys and tap P twice within five seconds. Keep the taps within 600 ms of each other. cptr opens the screenshot in its built-in editor. You can also right-click the tray icon and choose Edit last screenshot during the same session. A different key cancels the gesture. cptr consumes the first plain P during this window even if you only tap once. After stopping a recording, the same gesture opens the video editor.
@@ -33,7 +35,7 @@ Press Enter or Done to save a separate PNG with " - edited" in its name. cptr up
 
 ## Select and adjust marks
 
-Click a mark to select it and bring it to the front. Drag the mark to move it with any tool selected. Start on empty canvas to draw, even if your stroke crosses another mark. Shift-drag also moves the selection. Hold Ctrl and drag a corner to resize. Alt-click an overlap to bring the backmost mark forward. Delete removes the selected mark. Esc cancels a drag or clears selection. Ctrl+Z and Ctrl+Y undo and redo changes, including drawing order.
+Click a mark to select it and bring it to the front. Drag the mark to move it with any tool selected. Start on empty canvas to draw, even if your stroke crosses another mark. Shift-drag moves non-sticker marks. Hold Ctrl and drag a corner to resize. Alt-click an overlap to bring the backmost mark forward. Delete removes the selected mark. Esc cancels a drag or clears selection. Ctrl+Z and Ctrl+Y undo and redo changes, including drawing order.
 
 These controls work on strokes, highlights, arrows, shapes, text, stickers, blur and pixelation. Crop changes the canvas and can be undone. The remaining marks stay editable after a crop. In video, select a mark at a time when it is visible. Moving it leaves the timeline row and timing alone.
 
@@ -42,6 +44,8 @@ Selection outlines only appear in the editor. Keep the editor open to continue a
 ## Stickers
 
 Click **Stickers** or press **S** in either editor. Pick a [reaction](emoji-packs.png) or scroll to **Words** for ten [WordArt stickers](wordart.png), then click to stamp it. Drag outward from the center to set its size. Click again to reuse it. In video, drag the sticker's timeline edges to set when it appears.
+
+Hold **Shift** and drag near a sticker’s edge. Circle its center to rotate, pull away to enlarge, or move inward to shrink. Combine both movements in one drag. The angle and size update as you drag. Release to commit the change in one undo step. Plain drag moves the sticker and Ctrl-drag resizes it without changing the angle.
 
 **Import** adds one or more pictures to **My stickers** and selects the first. Dropping a picture onto the canvas also places it immediately. PNG, JPEG, GIF, BMP and TIFF work. Transparent backgrounds stay transparent. Animated images use one frame. The library stores local PNG copies up to 1024 pixels on the long edge. To remove one, delete its copy from `%LOCALAPPDATA%\cptr\Stickers` and reopen the picker.
 
@@ -64,7 +68,9 @@ Marks remain at fixed positions. Blur and pixelation are visual effects and may 
 
 ## Settings
 
-Select Appearance to preview Classic 95, Midnight 95, Terminal 95, Amethyst 95, Windows XP, Reel, Vesper, Porcelain or the original cptr theme. The [countdown, recording timer, Stop button and Saving state](recording-themes.png) follow the same choice. Preview changes apply immediately to open editors and overlays, even while recording. Save keeps the choice across restarts. Cancel or closing Settings restores your saved appearance. The color and button styles preserve the current layout and do not change exported annotations. Windows controls the native dialogs and some title bar and scrollbar styling.
+Use the gear on either editor’s title bar to open Settings. Click the pin to keep that editor above other windows. Click it again to unpin. Drag the title bar to move the window or double-click it to maximize or restore.
+
+Select Appearance to preview Windows 95 Dark, Windows XP Dark, Blackrock, Moonwell, War Chief, Classic 95, Midnight 95, Terminal 95, Amethyst 95, Windows XP, Reel, Vesper, Porcelain or the original cptr theme. The [countdown, recording timer, Stop button and Saving state](recording-themes.png) follow the same choice. Preview changes apply immediately to open editors and overlays, even while recording. Save keeps the choice across restarts. Cancel or closing Settings restores your saved appearance. The theme includes editor title bars, the Settings and sticker windows, and the timeline scrollbars. Both editors have quick color swatches and a width menu. Changing the theme leaves exported annotations unchanged. Windows still styles system dialogs.
 
 Use cptr Settings.lnk or press F2 while the capture bar is open. Opening cptr.exe again while cptr is running also brings Settings forward. The shortcut points to the original location. If you move the app, run cptr.exe --settings instead.
 

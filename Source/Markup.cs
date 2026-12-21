@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -29,6 +29,7 @@ sealed partial class Stroke {
   var a=points[0];var b=points[points.Count-1];var r=Bounds;
   if(tool==Mark.Sticker){
    var state=g.Save();
+   RotateCanvas(g,r);
    g.InterpolationMode=InterpolationMode.HighQualityBicubic;
    g.PixelOffsetMode=PixelOffsetMode.Half;
    // A video preview and its export can draw the same sticker concurrently.
@@ -114,7 +115,7 @@ sealed class CanvasHistory:IDisposable {
    current.crop=new Rectangle(current.crop.X+r.X,current.crop.Y+r.Y,r.Width,r.Height);
    var list=new List<Stroke>();
    foreach(var mark in Items){
-    if(Rectangle.Inflate(mark.Frame,mark.PaddingPixels,mark.PaddingPixels).IntersectsWith(r))
+    if(Rectangle.Inflate(mark.Footprint,mark.PaddingPixels,mark.PaddingPixels).IntersectsWith(r))
      list.Add(mark.Offset(-r.X,-r.Y));
    }
    current.marks=list;Render();
@@ -146,7 +147,7 @@ sealed class CanvasHistory:IDisposable {
  public void Dispose(){image.Dispose();source.Dispose();}
 }
 
-sealed class Markup:Form {
+sealed class Markup:StudioWindow {
  readonly CanvasHistory doc;
  readonly string path;
  readonly Action<string,Bitmap> saved;
@@ -155,7 +156,9 @@ sealed class Markup:Form {
  readonly StickerLibrary stickers=new StickerLibrary();
  Color ink{get{return Theme.Current.Surface;}}
  Color mint{get{return Theme.Current.Accent;}}
- Button doneButton;
+ Button doneButton,cancelButton,remove;
+ Label handle;
+ readonly float dpi;
  readonly ToolTip tips=new ToolTip();
  Button undo,redo,thickness,picker,fontChoice;
  string family="Segoe UI";
@@ -182,15 +185,17 @@ sealed class Markup:Form {
  bool done;
  int barHeight;
  bool bottom;
- public Markup(string original,Action<string,Bitmap> onSaved){
+ readonly Button open;
+ public Markup(string original,Action<string,Bitmap> onSaved,Action<Form> openFile=null){
   path=original;saved=onSaved;doc=new CanvasHistory(path);
   Text="cptr   /   Markup";StartPosition=FormStartPosition.CenterScreen;KeyPreview=true;
   BackColor=Color.FromArgb(14,18,26);DoubleBuffered=true;AutoScaleMode=AutoScaleMode.None;
   var area=Screen.FromPoint(Cursor.Position).WorkingArea;
-  float dpi;using(var g=CreateGraphics())dpi=g.DpiX/96f;
+  using(var g=CreateGraphics())dpi=g.DpiX/96f;
   dpi=Math.Min(dpi,(area.Width-40)/820f);
   MinimumSize=new Size((int)(818*dpi),(int)(410*dpi));
   ClientSize=new Size(Math.Min(area.Width-36,Math.Max((int)(960*dpi),doc.image.Width+48)),Math.Min(area.Height-80,Math.Max((int)(580*dpi),doc.image.Height+190)));
+  InstallCaption(dpi,true);
   tools.BackColor=ink;tools.Size=new Size(794,92);Controls.Add(tools);
   var names=new[]{"Pen","Highlight","Arrow","Box","Oval","Text","Blur","Pixelate","Crop","Stickers"};
   int[] widths={64,96,79,67,69,66,66,86,70,94};
@@ -214,7 +219,7 @@ sealed class Markup:Form {
   });
   picker=AddButton("Color…",9,49,83,35,PickColor,false);
   picker.Paint+=Icons.Paint;
-  var palette=new[]{color,Color.FromArgb(255,212,53),Color.FromArgb(106,239,205),Color.FromArgb(85,163,255),Color.FromArgb(197,139,255),Color.White,Color.Black};
+  var palette=EditorBar.Palette;
   foreach(var c in palette){
    var swatch=AddButton("",101+colors.Count*25,55,22,23,()=>{color=c;RefreshBar();},false);
    swatch.AccessibleName=ColorTranslator.ToHtml(c);
@@ -227,10 +232,17 @@ sealed class Markup:Form {
   choices.Closed+=(s,e)=>{if(entry!=null)entry.Focus();};
   undo=AddButton("Undo",367,49,70,35,()=>History(false));
   redo=AddButton("Redo",439,49,70,35,()=>History(true));
-  AddButton("Cancel",535,49,85,35,Close);
-  var save=AddButton("Done   ↵",627,49,155,35,Finish);
+  open=AddButton("Open…",535,49,77,35,()=>openFile(this),false);
+  open.Enabled=openFile!=null;
+  tips.SetToolTip(open,"Open an image or video   ·   Ctrl+O");
+  remove=AddButton("Delete",0,0,80,35,()=>{
+   if(selected<0||draft!=null||manipulation!=null)return;
+   doc.Change(selected,null);selected=-1;RefreshBar();
+  });
+  cancelButton=AddButton("Cancel",616,49,80,35,Close);
+  var save=AddButton("Done   ↵",700,49,82,35,Finish);
   doneButton=save;
-  var handle=new Label{Text="⠿",TextAlign=ContentAlignment.MiddleCenter,ForeColor=Color.LightSteelBlue,Cursor=Cursors.SizeNS,Bounds=new Rectangle(509,49,26,35),Font=new Font("Segoe UI Symbol",12)};
+  handle=new Label{Text="⠿",TextAlign=ContentAlignment.MiddleCenter,ForeColor=Color.LightSteelBlue,Cursor=Cursors.SizeNS,Bounds=new Rectangle(509,49,26,35),Font=new Font("Segoe UI Symbol",12)};
   tips.SetToolTip(handle,"Drag to the top or bottom");
   handle.MouseMove+=(s,e)=>{
    if(e.Button!=MouseButtons.Left)return;
@@ -238,7 +250,7 @@ sealed class Markup:Form {
    if(lower!=bottom){bottom=lower;Fit();}
   };
   tools.Controls.Add(handle);
-  tools.Scale(new SizeF(dpi,dpi));barHeight=tools.Height;
+  tools.Anchor=AnchorStyles.Top|AnchorStyles.Left;
   tools.Paint+=(s,e)=>Theme.Current.Edge(e.Graphics,tools.ClientRectangle);
   Resize+=(s,e)=>Fit();Fit();ApplyTheme();
  }
@@ -248,9 +260,9 @@ sealed class Markup:Form {
   foreach(Control c in tools.Controls){
    var b=c as Button;
    if(b==null){c.ForeColor=t.Muted;continue;}
-   if(colors.Contains(b)||b==picker)continue;
-   t.StyleButton(b,b==doneButton);
-   if(b.Font.Name!=t.Face)b.Font=new Font(t.Face,9,FontStyle.Bold);
+   if(colors.Contains(b))continue;
+   if(b!=picker)t.StyleButton(b,b==doneButton);
+   if(b.Font.Name!=t.Face||b.Font.Unit!=GraphicsUnit.Pixel)b.Font=new Font(t.Face,Math.Max(10,13*dpi),b==doneButton?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel);
   }
   RefreshBar();tools.Invalidate(true);
  }
@@ -272,7 +284,7 @@ sealed class Markup:Form {
  void PickSize(){
   ClearChoices();
   bool typing=mode==Mark.Text;
-  int[] sizes=typing?new[]{10,12,14,16,18,20,24,26,28,32,36,40,48,56,64,72,96,120}:new[]{1,2,3,4,5,6,8,10,12,16,20,24,32,48};
+  int[] sizes=typing?new[]{10,12,14,16,18,20,24,26,28,32,36,40,48,56,64,72,96,120}:EditorBar.Widths;
   foreach(int value in sizes){
    int n=value;
    var item=new ToolStripMenuItem(n+" px"){Checked=n==(typing?textSize:width)};
@@ -313,6 +325,7 @@ sealed class Markup:Form {
   thickness.Text=(typing?textSize:width)+" px  ▾";
   tips.SetToolTip(thickness,typing?"Font size":mode==Mark.Blur||mode==Mark.Pixelate?"Effect strength":"Stroke width");
   if(entry!=null)PositionEntry();
+  remove.Enabled=selected>=0;
   undo.Enabled=doc.CanUndo;redo.Enabled=doc.CanRedo;Invalidate();
  }
  static bool Dark(Color c){return 299*c.R+587*c.G+114*c.B<145000;}
@@ -322,12 +335,16 @@ sealed class Markup:Form {
   RefreshBar();
  }
  void Fit(){
-  tools.Location=new Point((ClientSize.Width-tools.Width)/2,bottom?ClientSize.Height-barHeight-38:12);
-  int top=barHeight+30,h=Math.Max(1,ClientSize.Height-top-38);
+  if(ClientSize.Width<=0||WindowState==FormWindowState.Minimized)return;
+  tools.SuspendLayout();
+  barHeight=EditorBar.Arrange(dpi,ClientSize.Width,0,modes,picker,colors,fontChoice,thickness,open,undo,redo,remove,handle,cancelButton,doneButton);
+  tools.Bounds=new Rectangle(0,bottom?ClientSize.Height-barHeight-34:TitleHeight,ClientSize.Width,barHeight);
+  tools.ResumeLayout();
+  int top=TitleHeight+barHeight+5,h=Math.Max(1,ClientSize.Height-top-39);
   var im=doc.image;
   scale=Math.Max(.001f,Math.Min(3f,Math.Min((ClientSize.Width-36f)/im.Width,(float)h/im.Height)));
   int w=Math.Max(1,(int)(im.Width*scale)),height=Math.Max(1,(int)(im.Height*scale));
-  canvas=new Rectangle((ClientSize.Width-w)/2,(bottom?12:top)+(h-height)/2,w,height);
+  canvas=new Rectangle((ClientSize.Width-w)/2,(bottom?TitleHeight+5:top)+(h-height)/2,w,height);
   if(entry!=null)PositionEntry();Invalidate();
  }
  protected override void OnPaint(PaintEventArgs e){
@@ -344,9 +361,11 @@ sealed class Markup:Form {
   if(draft!=null&&entry==null){
    var state=g.Save();g.SetClip(canvas);g.TranslateTransform(canvas.X,canvas.Y);g.ScaleTransform(scale,scale);draft.Draw(g);g.Restore(state);
   }
-  string hint=mode==Mark.Sticker?"Click to place   ·   Drag from center to size":mode==Mark.Text?"Click to type   ·   Enter places text":mode==Mark.Crop?"Drag to crop   ·   Release to apply":"Drag to draw   ·   1–9 tools";
+  string hint=mode==Mark.Sticker?"Drag to place   ·   Shift-drag a sticker to rotate and scale":mode==Mark.Text?"Click to type   ·   Enter places text":mode==Mark.Crop?"Drag to crop   ·   Release to apply":"Drag to draw   ·   1–9 tools";
   if(preview!=null||selected>=0)hint="Drag to move   ·   Ctrl-drag to resize   ·   Alt-click behind";
-  if(Theme.Current.Retro||Theme.Current.XP){
+  var active=preview??(selected>=0&&selected<doc.Items.Count?doc.Items[selected]:null);
+  if(active!=null&&active.tool==Mark.Sticker)hint=manipulation!=null&&manipulation.twist?active.StickerStatus:Stroke.StickerHint;
+  if(Theme.Current.Retro||Theme.Current.XP||Theme.Current.Fantasy){
    var footer=new Rectangle(0,ClientSize.Height-32,ClientSize.Width,32);
    using(var brush=new SolidBrush(ink))g.FillRectangle(brush,footer);
    Theme.Current.Edge(g,footer,true);
@@ -370,7 +389,7 @@ sealed class Markup:Form {
    preview=manipulation.original;
    Cursor=manipulation.Cursor;Capture=true;Invalidate(canvas);return;
   }
-  selected=-1;Invalidate(canvas);
+  selected=-1;remove.Enabled=false;Invalidate(canvas);
   if(!modified&&(keys&Keys.Alt)==0)BeginStroke(point);
  }
  void BeginStroke(Point point){
@@ -400,7 +419,9 @@ sealed class Markup:Form {
  }
  protected override void OnMouseMove(MouseEventArgs e){
   if(manipulation!=null){
-   preview=manipulation.Preview(Map(e.Location));
+   var at=manipulation.twist?new Point((int)((e.X-canvas.X)/scale),(int)((e.Y-canvas.Y)/scale)):Map(e.Location);
+   preview=manipulation.Preview(at);
+   if(manipulation.twist)Invalidate(new Rectangle(0,ClientSize.Height-33,ClientSize.Width,33));
    if(underneath==null&&preview!=manipulation.original)underneath=doc.Compose(manipulation.index);
    Invalidate(canvas);return;
   }
@@ -437,6 +458,7 @@ sealed class Markup:Form {
    if(key==Keys.Escape){EndManipulation();Capture=false;Invalidate();}
    return true;
   }
+  if(key==(Keys.Control|Keys.O)&&(draft==null||entry!=null)){open.PerformClick();return true;}
   if(entry==null&&draft==null&&selected>=0&&(key==Keys.Delete||key==Keys.Escape)){
    if(key==Keys.Delete)doc.Change(selected,null);
    selected=-1;RefreshBar();return true;

@@ -12,6 +12,7 @@ struct Preferences: View {
     @State var login = SMAppService.mainApp.status == .enabled
     @State var issue = ""
     var body: some View {
+        let theme = OverlayTheme(appearance)
         Form {
             Section("Access") {
                 HStack {
@@ -26,7 +27,7 @@ struct Preferences: View {
                 Text("Also handles ⌃⇧⌘3 and ⌃⇧⌘4 for clipboard captures. Quit cptr to release the keys.").font(.caption)
             }
             Section("Captures") {
-                Picker("Overlay appearance", selection: $appearance) {
+                Picker("Appearance", selection: $appearance) {
                     ForEach(OverlayTheme.names, id: \.self) { Text($0).tag($0) }
                 }
                 HStack {
@@ -76,5 +77,8 @@ struct Preferences: View {
                 }
             }
         }.formStyle(.grouped).frame(width: 530, height: 690)
+            .background(StudioChrome(theme: theme))
+            .preferredColorScheme(theme.studioScheme)
+            .tint(theme.accent)
     }
 }

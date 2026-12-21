@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Imaging;
@@ -137,7 +137,7 @@ sealed class Movie {
  }
 }
 
-sealed class VideoEditor:Form {
+sealed class VideoEditor:StudioWindow {
  readonly Movie movie;
  public string SourcePath{get{return movie.file;}}
  readonly string folder;
@@ -152,7 +152,7 @@ sealed class VideoEditor:Form {
   if(Font.Name!=t.Face)Font=new Font(t.Face,Math.Max(10,U(13)),FontStyle.Regular,GraphicsUnit.Pixel);
   foreach(Control c in Controls){
    var button=c as Button;
-   if(button!=null&&button!=swatch)t.StyleButton(button,button==export||button==modes[mode]);
+   if(button!=null&&button!=swatch&&!palette.Contains(button))t.StyleButton(button,button==export||button==modes[mode]);
   }
   Invalidate(true);
  }
@@ -175,7 +175,7 @@ sealed class VideoEditor:Form {
  }
  double time,anchor,oldStart,oldEnd;
  int mode;
- Color color=Color.FromArgb(255,70,85);
+ Color color=EditorBar.Palette[0];
  Stroke draft;
  ElementDrag manipulation;
  Stroke preview;
@@ -204,13 +204,23 @@ sealed class VideoEditor:Form {
  readonly Timer seek=new Timer{Interval=40};
  readonly float dpi;
  int U(int n){return (int)Math.Round(n*dpi);}
- readonly HScrollBar horizontal=new HScrollBar{TabStop=false,AccessibleName="Scroll through time"};
- readonly VScrollBar vertical=new VScrollBar{TabStop=false,AccessibleName="Scroll annotation tracks"};
+ readonly TimelineScroll horizontal=new TimelineScroll(false){TabStop=false,AccessibleName="Scroll through time"};
+ readonly TimelineScroll vertical=new TimelineScroll(true){TabStop=false,AccessibleName="Scroll annotation tracks"};
+ readonly List<Button> palette=new List<Button>();
+ int barBottom;
+ void UpdateColor(){
+  swatch.BackColor=color;
+  foreach(var b in palette){
+   b.Enabled=!busy&&mode!=StickerMode;
+   b.FlatAppearance.BorderColor=b.BackColor==Color.White?Color.SlateGray:Color.White;
+   b.FlatAppearance.BorderSize=b.BackColor.ToArgb()==color.ToArgb()?3:0;
+  }
+ }
  Button match,zoomIn,zoomOut,fit;
  double fraction=.38,zoom=1,origin;
  bool splitting;
  int gripOffset;
- int Y{get{return Math.Max(U(176),Math.Min(ClientSize.Height-U(213),(int)Math.Round(ClientSize.Height*(1-fraction))));}}
+ int Y{get{return Math.Max(barBottom+U(102),Math.Min(ClientSize.Height-U(213),(int)Math.Round(ClientSize.Height*(1-fraction))));}}
  int RowHeight{get{return Math.Max(1,U(26));}}
  int Rows{get{return Math.Max(1,(ClientSize.Height-Y-U(160))/RowHeight);}}
  int ScrollY{get{return ClientSize.Height-U(54);}}
@@ -245,7 +255,8 @@ sealed class VideoEditor:Form {
  }
  double MinLen{get{return Math.Min(.08,movie.duration/2);}}
  static string Clock(double t){return TimeSpan.FromSeconds(t).ToString(t>=3600?@"hh\:mm\:ss\.ff":@"mm\:ss\.ff");}
- public VideoEditor(Movie m,string output,Action<string> callback){
+ readonly Button open;
+ public VideoEditor(Movie m,string output,Action<string> callback,Action<Form> openFile=null){
   movie=m;folder=output;saved=callback;cut=new Cut{right=m.duration};
   Text="cptr   /   Video markup     ·     "+Path.GetFileName(m.file);
   BackColor=Color.FromArgb(13,17,24);DoubleBuffered=true;KeyPreview=true;AutoScaleMode=AutoScaleMode.None;
@@ -256,6 +267,7 @@ sealed class VideoEditor:Form {
   Size=new Size(Math.Min(area.Width,U(1240)),Math.Min(area.Height,U(840)));
   Location=new Point(area.Left+(area.Width-Width)/2,area.Top+(area.Height-Height)/2);
   Font=new Font("Segoe UI",Math.Max(10,U(13)),FontStyle.Regular,GraphicsUnit.Pixel);
+  InstallCaption(dpi,true);
   int left=12;
   int[] widths={58,87,70,60,63,61,60,76,85};
   for(int i=0;i<8;i++){
@@ -274,20 +286,41 @@ sealed class VideoEditor:Form {
     draft.points.Add(Map(at));Add();
    }
   });
-  swatch=Btn("",660,12,36,()=>{
+  swatch=Btn("Color…",660,12,36,()=>{
    using(var d=new ColorDialog{Color=color,FullOpen=true})if(d.ShowDialog(this)==DialogResult.OK)color=d.Color;
-   swatch.BackColor=color;
+   UpdateColor();
   });
+  foreach(var c in EditorBar.Palette){
+   var chip=Btn("",0,0,22,()=>{color=c;UpdateColor();});
+   chip.BackColor=c;chip.AccessibleName=ColorTranslator.ToHtml(c);
+   chip.Paint+=(s,e)=>{
+    if(chip.FlatAppearance.BorderSize>0)Icons.Draw(e.Graphics,"Done",c.GetBrightness()>.65?Color.Black:Color.White,U(4),U(4),U(14));
+   };
+   palette.Add(chip);
+  }
   swatch.AccessibleName="Choose color";swatch.Paint+=Icons.Paint;
-  size=Btn("4 px",702,12,60,()=>{width=width==2?4:width==4?8:width==8?12:2;size.Text=width+" px";});
+  size=Btn("4 px  ▾",702,12,60,()=>{
+   var menu=new ContextMenuStrip{ShowImageMargin=false,ShowCheckMargin=true};
+   Theme.Current.Menu(menu);
+   foreach(int n in EditorBar.Widths){
+    var item=new ToolStripMenuItem(n+" px"){Checked=n==width};
+    item.Click+=(s,e)=>{width=n;size.Text=n+" px  ▾";};
+    menu.Items.Add(item);
+   }
+   menu.Closed+=(s,e)=>menu.Dispose();
+   menu.Show(size,new Point(0,size.Height));
+  });
   back=Btn("Undo",779,12,64,()=>History(undo,redo));
   forward=Btn("Redo",847,12,64,()=>History(redo,undo));
   delete=Btn("Delete",915,12,84,Remove);
+  open=Btn("Open…",0,0,78,()=>openFile(this),false);
+  open.Enabled=openFile!=null;
+  open.AccessibleDescription="Open an image or video (Ctrl+O)";
   play=Btn("Play",-1,0,86,Toggle);
   Btn("Set in",-1,0,77,()=>{SaveState();cut.left=Math.Min(time,cut.right-MinLen);RefreshUi();});
   Btn("Set out",-1,0,77,()=>{SaveState();cut.right=Math.Max(time,cut.left+MinLen);RefreshUi();});
   Btn("Reset trim",-1,0,100,()=>{SaveState();cut.left=0;cut.right=movie.duration;RefreshUi();});
-  export=Btn("Export MP4",-1,0,144,Export);export.BackColor=mint;export.ForeColor=ink;
+  export=Btn("Export MP4",0,0,144,Export);export.BackColor=mint;export.ForeColor=ink;
   match=Btn("Match longest",0,0,120,MatchLongest);
   zoomOut=Btn("−",0,0,33,()=>ZoomTo(zoom/2,time));
   zoomIn=Btn("+",0,0,33,()=>ZoomTo(zoom*2,time));
@@ -304,32 +337,33 @@ sealed class VideoEditor:Form {
   Shown+=(s,e)=>Decode(false);
   Resize+=(s,e)=>LayoutVideo();LayoutVideo();Choose(0);RefreshUi();ApplyTheme();
  }
- Button Btn(string title,int x,int y,int w,Action action){
+ Button Btn(string title,int x,int y,int w,Action action,bool commit=true){
   var b=new Button{Text=title,FlatStyle=FlatStyle.Flat,BackColor=panel,ForeColor=Theme.Current.Text,TabStop=false,Cursor=Cursors.Hand,Bounds=new Rectangle(U(x),U(y),U(w),U(34))};
   b.FlatAppearance.BorderSize=0;
-  b.Click+=(s,e)=>{CommitText();if(b!=play)Stop();ActiveControl=null;action();};
+  b.Click+=(s,e)=>{if(commit)CommitText();if(b!=play&&(commit||playing))Stop();ActiveControl=null;action();};
   Controls.Add(b);if(x<0)controls.Add(b);return b;
  }
  void LayoutVideo(){
-  if(ClientSize.Height<=0||ClientSize.Width<=0)return;
-  int x=U(16);
-  foreach(var b in controls){b.Location=new Point(b==export?ClientSize.Width-b.Width-U(18):x,Y+U(8));x+=b.Width+U(6);}
-  match.Location=new Point(export.Left-U(130),Y+U(8));
+  if(ClientSize.Height<=0||ClientSize.Width<=0||WindowState==FormWindowState.Minimized)return;
+  barBottom=TitleHeight+EditorBar.Arrange(dpi,ClientSize.Width,TitleHeight,modes,swatch,palette,null,size,open,back,forward,delete,null,null,export);
+  int x=U(12);
+  foreach(var b in controls){b.Location=new Point(x,Y+U(8));x+=b.Width+U(6);}
+  match.Location=new Point(ClientSize.Width-U(134),Y+U(8));
   horizontal.Bounds=new Rectangle(X,ScrollY,Span,U(20));
   vertical.Bounds=new Rectangle(X+Span+U(10),Y+U(100),U(21),ScrollY-Y-U(104));
   zoomOut.Bounds=new Rectangle(U(7),ScrollY-U(3),U(34),U(26));
   zoomIn.Bounds=new Rectangle(U(45),ScrollY-U(3),U(34),U(26));
   fit.Bounds=new Rectangle(U(83),ScrollY-U(3),U(44),U(26));
   SyncRows();
-  double factor=Math.Min((ClientSize.Width-U(32))/(double)movie.w,Math.Max(1,Y-U(92))/(double)movie.h);
+  double factor=Math.Min((ClientSize.Width-U(32))/(double)movie.w,Math.Max(1,Y-barBottom-U(32))/(double)movie.h);
   int w=Math.Max(1,(int)(movie.w*factor)),h=Math.Max(1,(int)(movie.h*factor));
-  view=new Rectangle((ClientSize.Width-w)/2,U(60)+(Y-U(92)-h)/2,w,h);Invalidate();
+  view=new Rectangle((ClientSize.Width-w)/2,barBottom+U(4)+(Y-barBottom-U(32)-h)/2,w,h);Invalidate();
  }
  void Choose(int i){
   mode=i;
   size.Enabled=swatch.Enabled=mode!=StickerMode;
   for(int j=0;j<modes.Count;j++)Theme.Current.StyleButton(modes[j],i==j);
-  if(mode==1)color=Color.Gold;swatch.BackColor=color;Invalidate();
+  if(mode==1)color=EditorBar.Palette[1];UpdateColor();Invalidate();
  }
  void SaveState(){undo.Push(cut.Clone());redo.Clear();dirty=true;}
  void History(Stack<Cut> from,Stack<Cut> to){
@@ -338,7 +372,7 @@ sealed class VideoEditor:Form {
  void Remove(){if(selected<0)return;SaveState();cut.cues.RemoveRange(Low,High-Low+1);SelectRow(-1,false);}
  void RefreshUi(){
   size.Enabled=swatch.Enabled=mode!=StickerMode;
-  SyncRows();match.Enabled=High>Low;
+  UpdateColor();SyncRows();match.Enabled=High>Low;
   back.Enabled=undo.Count>0;forward.Enabled=redo.Count>0;delete.Enabled=selected>=0;Invalidate();
  }
  void Stop(){
@@ -397,7 +431,7 @@ sealed class VideoEditor:Form {
  void Fill(Graphics g,Color c,int x,int y,int w,int h){using(var b=new SolidBrush(c))g.FillRectangle(b,x,y,Math.Max(1,w),h);}
  void Track(Graphics g,string name,double a,double b,int y,Color c,bool active){
   int l=At(a),r=At(b);
-  LabelAt(g,name,U(14),y,X-U(19),active?mint:Theme.Current.Text);
+  LabelAt(g,name,U(14),y,X-U(19),active?Theme.Current.OnAccent:Theme.Current.Text);
   Fill(g,panel,X,y,Span,U(21));
   Theme.Current.Edge(g,new Rectangle(X,y,Span,U(21)),true);
   if(l>=X+Span||r<=X){
@@ -412,13 +446,13 @@ sealed class VideoEditor:Form {
  }
  protected override void OnPaint(PaintEventArgs e){
   var g=e.Graphics;
-  Fill(g,ink,0,0,ClientSize.Width,U(56));Fill(g,ink,0,Y,ClientSize.Width,ClientSize.Height-Y);
+  Fill(g,ink,0,0,ClientSize.Width,barBottom);Fill(g,ink,0,Y,ClientSize.Width,ClientSize.Height-Y);
   Fill(g,panel,0,Y-U(24),ClientSize.Width,U(24));
   var theme=Theme.Current;
-  theme.Edge(g,new Rectangle(0,0,ClientSize.Width,U(56)));
+  theme.Edge(g,new Rectangle(0,0,ClientSize.Width,barBottom));
   theme.Edge(g,new Rectangle(0,Y,ClientSize.Width,ClientSize.Height-Y));
   if((theme.Retro||theme.XP)){
-   using(var gradient=new System.Drawing.Drawing2D.LinearGradientBrush(new Rectangle(0,Y-U(24),ClientSize.Width,U(24)),theme.XP?Color.CornflowerBlue:theme.Title,Theme.Mix(theme.Title,theme.Accent,28),theme.XP?90f:0f))
+   using(var gradient=new System.Drawing.Drawing2D.LinearGradientBrush(new Rectangle(0,Y-U(24),ClientSize.Width,U(24)),theme.XP&&!theme.DarkXP?Color.CornflowerBlue:theme.Title,Theme.Mix(theme.Title,theme.Accent,28),theme.XP?90f:0f))
     g.FillRectangle(gradient,0,Y-U(24),ClientSize.Width,U(24));
   }
   Color band=(theme.Retro||theme.XP)?theme.TitleText:theme.Muted;
@@ -450,26 +484,28 @@ sealed class VideoEditor:Form {
     g.Restore(state);
    }
   }
-  LabelAt(g,Clock(time)+" / "+Clock(movie.duration)+"   ·   Trim "+Clock(cut.right-cut.left)+"   ·   Muted preview",U(395),Y+U(14),match.Left-U(399),Theme.Current.Text);
+  LabelAt(g,Clock(time)+" / "+Clock(movie.duration)+"   ·   Trim "+Clock(cut.right-cut.left)+"   ·   Muted preview",U(387),Y+U(14),match.Left-U(391),Theme.Current.Text);
   LabelAt(g,"Seek",U(14),Y+U(50),X,Theme.Current.Muted);
   Fill(g,panel,X,Y+U(59),Span,U(4));Fill(g,mint,X,Y+U(59),(int)Limit(At(time)-X,0,Span),U(4));
   Track(g,"Trim",cut.left,cut.right,Y+U(74),Theme.Current.Trim,false);
   for(int i=firstRow;i<Math.Min(firstRow+Rows,cut.cues.Count);i++){
    var c=cut.cues[i];int y=Y+U(100)+(i-firstRow)*RowHeight;
-   if(Chosen(i))Fill(g,Theme.Mix(ink,mint,15),U(6),y,X-U(10),U(21));
+   if(Chosen(i))Fill(g,mint,U(6),y,X-U(10),U(21));
    Track(g,(i+1)+"   "+c.art.tool,c.start,c.end,y,Chosen(i)?Theme.Current.Lane(i):Theme.Current.Track,Chosen(i));
   }
   if(time>=origin&&time<=origin+Duration){
-   var needle=theme.Name=="Classic 95"?Color.Maroon:theme.Name=="Porcelain"?Color.Crimson:mint;
+   var needle=theme.Fantasy?theme.Text:theme.DarkXP?Color.Orange:theme.Name=="Classic 95"?Color.Maroon:theme.Name=="Porcelain"?Color.Crimson:mint;
    Fill(g,Color.FromArgb(132,needle.GetBrightness()<.5?Color.White:Color.Black),At(time)-U(2),Y+U(53),U(4),ScrollY-Y-U(60));
    Fill(g,needle,At(time)-U(1),Y+U(53),U(2),ScrollY-Y-U(60));using(var brush=new SolidBrush(needle))g.FillEllipse(brush,At(time)-U(5),Y+U(56),U(10),U(10));
   }
   string hint="Ctrl + wheel to zoom   ·   Shift + wheel to scroll in time   ·   Drag the divider to show more tracks   ·   Space plays";
   if(selected>=0)hint="Shift-click to select a range   ·   Ctrl+A selects all   ·   "+Clock(cut.cues[selected].start)+" – "+Clock(cut.cues[selected].end);
   if(High>Low)hint=(High-Low+1)+" selected   ·   Tracks "+(Low+1)+"–"+(High+1)+"   ·   Longest "+Clock(Longest(cut))+"   ·   Drag edges for equal lengths   ·   Esc clears";
-  if(mode==StickerMode&&High<=Low)hint="Stickers   ·   Click to place   ·   Drag from center to size   ·   S to choose another";
+  if(mode==StickerMode&&High<=Low)hint="Stickers   ·   Click to place   ·   Shift-drag to rotate and scale   ·   S to choose another";
   if(preview!=null||selected>=0&&Low==High)hint="Drag to move   ·   Ctrl-drag to resize   ·   Alt-click behind   ·   Shift-click tracks to select a range";
-  LabelAt(g,status==""?hint:status,U(14),ClientSize.Height-U(27),ClientSize.Width-U(28),status==""?Theme.Current.Muted:mint);
+  var active=preview??(selected>=0&&Low==High?cut.cues[selected].art:null);
+  if(active!=null&&active.tool==Mark.Sticker)hint=manipulation!=null&&manipulation.twist?active.StickerStatus:Stroke.StickerHint;
+  LabelAt(g,status==""?hint:status,U(14),ClientSize.Height-U(27),ClientSize.Width-U(28),status==""?Theme.Current.Muted:Theme.Current.Text);
  }
  Point Map(Point p){return new Point((int)Limit((p.X-view.X)*(double)movie.w/view.Width,0,movie.w-1),(int)Limit((p.Y-view.Y)*(double)movie.h/view.Height,0,movie.h-1));}
  void Add(){
@@ -565,10 +601,13 @@ sealed class VideoEditor:Form {
  protected override void OnMouseMove(MouseEventArgs e){
   if(busy)return;
   if(manipulation!=null){
-   preview=manipulation.Preview(Map(e.Location));Invalidate(view);return;
+   var at=manipulation.twist?new Point((int)((e.X-view.X)*(double)movie.w/view.Width),(int)((e.Y-view.Y)*(double)movie.h/view.Height)):Map(e.Location);
+   preview=manipulation.Preview(at);
+   if(manipulation.twist)Invalidate(new Rectangle(0,ClientSize.Height-U(30),ClientSize.Width,U(30)));
+   Invalidate(view);return;
   }
   if(splitting){
-   fraction=Limit(1-(e.Y-gripOffset)/(double)ClientSize.Height,U(213)/(double)ClientSize.Height,1-U(176)/(double)ClientSize.Height);
+   fraction=Limit(1-(e.Y-gripOffset)/(double)ClientSize.Height,U(213)/(double)ClientSize.Height,1-(barBottom+U(102))/(double)ClientSize.Height);
    LayoutVideo();return;
   }
   Cursor=OnDivider(e.Y)?Cursors.SizeNS:view.Contains(e.Location)?Cursors.Cross:Cursors.Default;
@@ -664,6 +703,9 @@ sealed class VideoEditor:Form {
    if(text!=null){text.Dispose();text=null;}
    draft=null;drag=-1;splitting=false;Capture=false;Stop();SelectRow(-1,false);return true;
   }
+  if(key==(Keys.Control|Keys.O)&&drag<0&&!splitting&&manipulation==null&&(draft==null||text!=null)){
+   open.PerformClick();return true;
+  }
   if(text!=null){
    if(key==Keys.Enter){CommitText();return true;}
    return base.ProcessCmdKey(ref msg,key);
@@ -683,7 +725,7 @@ sealed class VideoEditor:Form {
  async void Export(){
   if(busy)return;
   busy=true;status="Exporting MP4…   Your original file stays unchanged.";
-  foreach(Control c in Controls)c.Enabled=false;Invalidate();
+  foreach(Control c in Controls)if(!(c is Panel))c.Enabled=false;Invalidate();
   try{
    string path=await Task.Run(()=>movie.Export(cut,folder,true));
    dirty=false;status="Saved   ·   "+Path.GetFileName(path);saved(path);
@@ -693,5 +735,71 @@ sealed class VideoEditor:Form {
  protected override void OnFormClosing(FormClosingEventArgs e){
   if(e.CloseReason==CloseReason.UserClosing&&(busy||((dirty||text!=null)&&MessageBox.Show(this,"Close without exporting your latest edits?","cptr",MessageBoxButtons.YesNo)!=DialogResult.Yes))){e.Cancel=true;return;}
   closing=true;Stop();edgePan.Dispose();seek.Dispose();stickers.Dispose();if(frame!=null){frame.Dispose();frame=null;}base.OnFormClosing(e);
+ }
+}
+
+sealed class TimelineScroll:Control {
+ readonly bool vertical;
+ readonly Timer repeat=new Timer();
+ int value,maximum,page=1,grab=-1,step;
+ public int SmallChange=1;
+ public event ScrollEventHandler Scroll;
+ public int Value{get{return value;}set{int next=Math.Max(0,Math.Min(Limit,value));if(next!=this.value){this.value=next;Invalidate();}}}
+ public int Maximum{get{return maximum;}set{maximum=value;Value=this.value;Invalidate();}}
+ public int LargeChange{get{return page;}set{page=Math.Max(1,value);Value=this.value;Invalidate();}}
+ int Limit{get{return Math.Max(0,maximum+1-page);}}
+ int Length{get{return vertical?Height:Width;}}
+ int Arrow{get{return Math.Min(Length/3,vertical?Width:Height);}}
+ int Rail{get{return Length-2*Arrow;}}
+ int Thumb{get{return Math.Min(Rail,Math.Max(Arrow,(int)((long)Rail*page/(maximum+1))));}}
+ int Start{get{return Arrow+(int)((long)(Rail-Thumb)*value/Math.Max(1,Limit));}}
+ public TimelineScroll(bool y){
+  vertical=y;DoubleBuffered=true;ResizeRedraw=true;AccessibleRole=AccessibleRole.ScrollBar;
+  repeat.Tick+=(s,e)=>{repeat.Interval=60;Step();};
+ }
+ int Axis(Point p){return vertical?p.Y:p.X;}
+ void Change(int n){
+  Value=n;
+  if(Scroll!=null)Scroll(this,new ScrollEventArgs(ScrollEventType.ThumbTrack,value));
+ }
+ void Step(){
+  int p=Axis(PointToClient(Cursor.Position));
+  if(step==-page&&p>=Start||step==page&&p<Start+Thumb)return;
+  Change(value+step);
+ }
+ protected override void OnMouseDown(MouseEventArgs e){
+  if(e.Button!=MouseButtons.Left)return;
+  int p=Axis(e.Location);Capture=true;
+  if(p>=Start&&p<Start+Thumb){grab=p-Start;return;}
+  step=p<Arrow?-SmallChange:p>=Length-Arrow?SmallChange:p<Start?-page:page;
+  Change(value+step);repeat.Interval=400;repeat.Start();
+ }
+ protected override void OnMouseMove(MouseEventArgs e){
+  if(grab>=0&&Capture)Change((int)Math.Round((Axis(e.Location)-Arrow-grab)*(double)Limit/Math.Max(1,Rail-Thumb)));
+ }
+ protected override void OnMouseCaptureChanged(EventArgs e){
+  if(!Capture&&!IsDisposed&&!Disposing){repeat.Stop();grab=-1;}base.OnMouseCaptureChanged(e);
+ }
+ protected override void Dispose(bool disposing){if(disposing)repeat.Dispose();base.Dispose(disposing);}
+ Rectangle Area(int p,int len){return vertical?new Rectangle(0,p,Width,len):new Rectangle(p,0,len,Height);}
+ protected override void OnPaint(PaintEventArgs e){
+  var t=Theme.Current;var g=e.Graphics;g.Clear(t.Canvas);
+  if(Arrow<4)return;
+  Color fg=Enabled?t.Text:Theme.Mix(t.Muted,t.Canvas,40);
+  for(int i=0;i<3;i++){
+   Rectangle r=i==2?Area(Start,Thumb):Area(i==0?0:Length-Arrow,Arrow);
+   Color fill=Theme.Mix(t.Button,t.Text,!Enabled?3:i==2?18:8);
+   if(t.XP)Theme.Luna(g,r,fill,false,false);
+   else{using(var brush=new SolidBrush(fill))g.FillRectangle(brush,r);t.Edge(g,r);}
+   int x=r.Left+r.Width/2,y=r.Top+r.Height/2,d=Math.Max(2,Arrow/5);
+   using(var pen=new Pen(fg,Math.Max(1,Arrow/12f))){
+    if(i==2){
+     for(int k=-2;k<=2;k+=2)if(vertical)g.DrawLine(pen,x-d,y+k,x+d,y+k);else g.DrawLine(pen,x+k,y-d,x+k,y+d);
+    }else{
+     int a=i==0?-d/2:d/2;
+     g.DrawLines(pen,vertical?new[]{new Point(x-d,y-a),new Point(x,y+a),new Point(x+d,y-a)}:new[]{new Point(x-a,y-d),new Point(x+a,y),new Point(x-a,y+d)});
+    }
+   }
+  }
  }
 }

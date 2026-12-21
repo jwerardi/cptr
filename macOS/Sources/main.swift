@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 
 @MainActor final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let keys = Shortcuts()
@@ -86,6 +87,7 @@ import AppKit
             settings = window
         }
         keys.enable()
+        settings?.level = editors.values.contains(where: { $0.level == .floating }) ? .floating : .normal
         settings?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -228,9 +230,25 @@ import AppKit
     }
     @objc func editRecent() {
         guard let url = recent else { return }
+        openEditor(url)
+    }
+    private func pickCapture() {
+        let panel = NSOpenPanel()
+        panel.title = "Open an image or video in cptr"
+        panel.allowedContentTypes = [.image, .movie]
+        panel.canChooseDirectories = false
+        let folder = Files.folder
+        do { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        catch { alert(error); return }
+        panel.directoryURL = folder
+        if panel.runModal() == .OK, let url = panel.url { openEditor(url) }
+    }
+    private func openEditor(_ file: URL) {
+        let url = file.standardizedFileURL
         if editors[url] == nil {
             do {
-                let editor = try Editor(url: url)
+                let editor = try Editor(url: url, preferences: { [weak self] in self?.preferences() },
+                                        openFile: { [weak self] in self?.pickCapture() })
                 let window = NSWindow(contentViewController: NSHostingController(rootView: editor))
                 window.title = "cptr Markup   ·   " + url.lastPathComponent
                 window.isReleasedWhenClosed = false
@@ -245,8 +263,11 @@ import AppKit
     }
 }
 
-let application = NSApplication.shared
-let delegate = App()
-application.setActivationPolicy(.accessory)
-application.delegate = delegate
-application.run()
+// AppKit starts on the main thread. Keep its weak delegate alive throughout the run loop.
+MainActor.assumeIsolated {
+    let application = NSApplication.shared
+    let delegate = App()
+    application.setActivationPolicy(.accessory)
+    application.delegate = delegate
+    withExtendedLifetime(delegate) { application.run() }
+}

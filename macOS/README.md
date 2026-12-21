@@ -43,17 +43,21 @@ Settings has separate switches for copying captures and copying edited images an
 
 ## Recording overlays
 
-In Settings under Captures, **Overlay appearance** defaults to System. Choose cptr, Classic 95, Midnight 95, Terminal 95, Amethyst 95, Reel, Vesper, Porcelain or Windows XP to restyle the capture bar, countdown and recording controls. Changes apply immediately. The recording bar shows elapsed time and changes to Saving when you stop.
+In Settings under Captures, **Appearance** defaults to System. Choose Windows 95 Dark, Windows XP Dark, Blackrock, Moonwell, War Chief or one of the original nine themes. The editor, capture bar, countdown and recording controls share this choice. The editor toolbar has a pin for keeping the window on top and a gear for Settings. Both editors include quick swatches and a width menu. Mac window buttons stay native. Changes apply immediately. The recording bar shows elapsed time and changes to Saving when you stop.
 
 ## Markup
 
+Click **Open…** or press **Command+O** in either editor. The picker starts in the capture folder from Settings. Choose an image or video to open it in its own editor. A file already open comes back to the front with its edits intact.
+
 Draw with Pen, Highlight, Arrow, Box, Oval or Text. Use Undo and Redo or change color and width. In a recording, seek to the desired time, draw, then select an annotation and use Set in and Set out to adjust its visibility. Shift-click a second annotation row to select a range. Drag a selected bar to move the group while the playhead and preview follow the point you grabbed. Save a copy exports PNG or MP4. Wait for export to finish before quitting. The editor uses native Mac styling. Crop, blur, pixelation, font selection, group resizing and clip trimming are not included. Selection is live until capture. Drag outside the current selection to redraw it.
 
-Click a mark in the image or video to bring it to the front. Drag it to move it with any tool selected. Start on empty canvas to draw something new. Shift-drag still moves the selection. Control-drag or Command-drag resizes it. Option-click the overlap to reach a covered mark. Undo and Redo include changes to position, size and drawing order. Selecting a video mark keeps its timing and annotation number. Exports omit selection outlines and flatten the marks.
+Click a mark in the image or video to bring it to the front. Drag it to move it with any tool selected. Start on empty canvas to draw something new. Shift-drag moves non-sticker marks. Control-drag or Command-drag resizes it. Option-click the overlap to reach a covered mark. Undo and Redo include changes to position, size and drawing order. Selecting a video mark keeps its timing and annotation number. Exports omit selection outlines and flatten the marks.
 
 ## Stickers
 
 Choose **Stickers** in either editor. Pick a [reaction](../docs/emoji-packs.png) or scroll to **Words** for ten [WordArt stickers](../docs/wordart.png). Click to place one or drag from the center to size it. In video, adjust visibility with Set in and Set out.
+
+Hold **Shift** and drag near a sticker’s edge. Circle its center to rotate, pull away to enlarge, or move inward to shrink. Combine both movements in one drag. The angle and size update as you drag. Release to commit the change in one undo step. Plain drag moves the sticker and Control-drag resizes it without changing the angle.
 
 Use **Import** or drop pictures into the picker. Dropping onto the canvas also places the first picture immediately. Imports are static PNG copies up to 1024 pixels on the long edge. Remove unwanted copies from `~/Library/Application Support/cptr/Stickers` and reopen the picker.
 

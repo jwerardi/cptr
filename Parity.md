@@ -8,9 +8,9 @@ Windows code lives in Source and Mac code in macOS/Sources. This baseline compar
 | --- | --- |
 | Capture | Freeze the screenshot preview, resize selections from edges, and support keyboard mode switching. |
 | Screenshot markup | Add crop, blur, pixelation, font and text size controls, swatches, movable toolbar and tool shortcuts. |
-| Video input | Add open and drop support for existing videos and separate access to the last screenshot and recording. |
+| Video input | Add drop support for existing videos and separate access to the last screenshot and recording. |
 | Video editing | Add clip trimming, blur, pixelation, resizable tracks, scrolling, zoom, range selection, group timing, Match longest and deletion. Align default mark duration and verify audio preservation on export. |
-| Appearance | Mac capture overlays have all nine palettes. Editors and preferences still use native styling. Mac changes persist immediately. |
+| Appearance | Mac has all 14 palettes and System. Editor and Settings windows retain Mac controls. Verify title tint, pin, gear, selected tools and palette on macOS. |
 
 ## Export clipboard and notifications
 
@@ -38,9 +38,23 @@ The two implementations support selection, front promotion, reaching a covered m
 
 Windows uses the app appearance for the capture prompt, countdown, recording bar and Saving state. The [Windows comparison](docs/recording-themes.png) shows all nine choices. Tests/OverlayThemes.cs rendered the controls, switched themes in place and verified Stop callbacks and disabled Saving buttons. A separate mock test verified countdown timing and cancellation. Mac overlays use System by default with all nine choices under Captures. Swift syntax passed. Mac builds, runtime changes and on-device capture exclusion remain unverified.
 
+## Opening captures from an editor
+
+Both editors have an Open button and a standard shortcut (Ctrl+O on Windows, Command+O on Mac). Each request starts in the configured capture folder and reuses an existing editor for the same path. Windows tests checked button and shortcut dispatch, preserving unfinished text, PNG and MP4 routing, window reuse, cancellation and folder changes using a simulated dialog result. Mac Swift syntax passed. Native file dialog interaction and Mac build and runtime checks remain open.
+
+## Sticker rotation
+
+Shift-drag rotates and scales stickers about their center in both editors. Plain drag moves, and Control-drag resizes. Windows tests covered both rotation directions, combined scaling, transformed hit testing, cropping, undo and redo. Simulated canvas drags and decoded MP4 frames verified timing and orientation. Mac Swift syntax passed. Mac compilation and on-device gesture and export checks remain open.
+
 ## Group timeline scrubbing
 
 Shift-click selects a range of annotation rows. Dragging follows the grabbed instant with the playhead and preview, limited by the first and last marks in the group. Windows also pans at zoomed timeline edges. Tests/TimelineScrub.ps1 passed on Windows with live color checks during continuous forward and backward movement, both clip limits, final frame and zoomed panning. The Mac editor now has full-duration timing rows and grouped movement. Swift syntax checks passed. Mac build, preview, selection and undo testing remain open. Group edge resizing and timeline zoom are still Windows-only.
+
+## Editor appearance and window controls
+
+Both editors have themed title areas, a per-window pin, a Settings shortcut, quick swatches and a width menu. Windows uses custom title buttons and themed timeline scrollbars. macOS uses the native title area, toolbar and scrolling. The original theme preferences are preserved.
+
+Windows StudioTests checked the layout at two window sizes across all 14 themes, settings dispatch, pinning and scrollbar movement. The Windows frame suppresses the native caption at creation. Live Midnight 95 checks from the outer window edge verified one title bar and working button targets in both editors. Tests also cover native frame styles, top-edge resizing, maximize and restore. The Mac window already uses a single native title area. OverlayThemes passed 14 Stop callbacks and Saving checks. TimelineScrub passed with physical mouse moves filtered from the simulated drags. Mac Swift syntax was checked on Windows. Mac compilation and on-device checks remain open. Full capture while editing, clipboard and export workflows have not been rerun for this change.
 
 ## Verification for each change
 

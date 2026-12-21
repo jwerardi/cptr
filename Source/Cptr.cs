@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Windows.Forms;
 using System.Drawing;
@@ -292,9 +292,32 @@ class Cptr : Form {
   finally{installingVideo=false;}
  }
  string lastMovie;
+ const string VideoPatterns="*.mp4;*.mkv;*.mov;*.avi;*.webm;*.m4v;*.wmv";
+ internal static OpenFileDialog CapturePicker(string folder){
+  Directory.CreateDirectory(folder);
+  const string images="*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff";
+  return new OpenFileDialog{
+   Title="Open an image or video in cptr",InitialDirectory=folder,RestoreDirectory=true,
+   Filter="Images and videos|"+images+";"+VideoPatterns+"|Images|"+images+"|Videos|"+VideoPatterns
+  };
+ }
+ void PickCapture(Form owner){
+  paint=null;
+  if(quitting)return;
+  if(loading||recorder!=null||overlay!=null){
+   Error("Finish the current capture or video load before opening another file.");return;
+  }
+  try{
+   using(var dialog=CapturePicker(prefs.Folder)){
+    if(dialog.ShowDialog(owner)!=DialogResult.OK)return;
+    if(StickerLibrary.IsPicture(dialog.FileName))OpenEditor(dialog.FileName);
+    else OpenVideo(dialog.FileName);
+   }
+  }catch(Exception ex){Error("Could not open the file picker.\n"+ex.Message);}
+ }
  void PickVideo(){
   paint=null;
-  using(var d=new OpenFileDialog{Title="Open a video in cptr",Filter="Video files|*.mp4;*.mkv;*.mov;*.avi;*.webm;*.m4v;*.wmv|All files|*.*"}){
+  using(var d=new OpenFileDialog{Title="Open a video in cptr",InitialDirectory=prefs.Folder,Filter="Video files|"+VideoPatterns+"|All files|*.*"}){
    if(d.ShowDialog()==DialogResult.OK)OpenVideo(d.FileName);
   }
  }
@@ -321,7 +344,8 @@ class Cptr : Form {
    if(!editors.TryGetValue(path,out videoEditor)){
     var movie=await Task.Run(()=>Movie.Open(path));
     if(quitting)return;
-    videoEditor=new VideoEditor(movie,prefs.Folder,p=>Edited(p,null));
+    videoEditor=new VideoEditor(movie,prefs.Folder,p=>Edited(p,null),PickCapture);
+    ((StudioWindow)videoEditor).ShowPreferences=Settings;
     AcceptVideoDrop(videoEditor);
    }
    PresentEditor(path,videoEditor);
@@ -336,7 +360,8 @@ class Cptr : Form {
    path=Path.GetFullPath(path);
    Form editor;
    if(!editors.TryGetValue(path,out editor)){
-    editor=new Markup(path,Edited);
+    editor=new Markup(path,Edited,PickCapture);
+    ((StudioWindow)editor).ShowPreferences=Settings;
     editor.Text+="   ·   "+Path.GetFileName(path);
    }
    PresentEditor(path,editor);
@@ -559,14 +584,15 @@ class Cptr : Form {
    var area=Screen.FromPoint(Cursor.Position).WorkingArea;
    settings.Location=new Point(area.X+Math.Max(0,(area.Width-settings.Width)/2),area.Y+Math.Max(0,(area.Height-settings.Height)/2));
   }
-  if(!settings.Visible)settings.Show();ShowWindow(settings.Handle,5);settings.TopMost=true;settings.BringToFront();SetForegroundWindow(settings.Handle);settings.Activate();settings.TopMost=false;
+  if(!settings.Visible)settings.Show();ShowWindow(settings.Handle,5);settings.TopMost=true;settings.BringToFront();SetForegroundWindow(settings.Handle);settings.Activate();
+  settings.TopMost=editors.Values.Any(editor=>editor.Visible&&editor.TopMost);
  }
  void Settings(){
   paint=null;
   if(quitting)return;
   if(overlay!=null)overlay.Close();
   if(settings!=null&&!settings.IsDisposed){FocusSettings();return;}
-  var f=settings=new Form{Text="cptr   /   Settings",Icon=normal,StartPosition=FormStartPosition.CenterScreen,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,Font=new Font("Segoe UI",10),BackColor=Color.White,ClientSize=new Size(510,535),AutoScaleMode=AutoScaleMode.None};
+  var f=settings=new StudioWindow{Text="cptr   /   Settings",Icon=normal,StartPosition=FormStartPosition.CenterScreen,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,Font=new Font("Segoe UI",10),BackColor=Color.White,ClientSize=new Size(510,535),AutoScaleMode=AutoScaleMode.None};
   Action<string,int,int,int> label=(s,x,y,w)=>f.Controls.Add(new Label{Text=s,Bounds=new Rectangle(x,y,w,26),ForeColor=Color.FromArgb(38,49,65)});
   AcceptVideoDrop(f);
   label("Save screenshots and recordings to",24,19,450);
@@ -630,6 +656,7 @@ class Cptr : Form {
   f.FormClosed+=(s,e)=>{settings=null;if(Theme.Current.Name!=prefs.Appearance)Appearance(Theme.Find(prefs.Appearance));};
   float scale;using(var g=f.CreateGraphics())scale=g.DpiX/96f;
   if(scale>1)f.Scale(new SizeF(scale,scale));
+  ((StudioWindow)f).InstallDialogCaption(scale);
   appearance.ItemHeight=(int)(28*scale);
   var available=Screen.FromPoint(Cursor.Position).WorkingArea;
   if(f.Height>available.Height){f.AutoScroll=true;f.Height=available.Height-12;f.Width+=SystemInformation.VerticalScrollBarWidth;}
@@ -660,14 +687,14 @@ abstract class FloatingBar:Form {
  protected Color Ink{get{return Theme.Current.XP?Theme.Current.TitleText:Theme.Current.Text;}}
  public virtual void ApplyTheme(){
   var t=Theme.Current;BackColor=t.XP?t.Title:t.Surface;
-  if(t.Retro)Region=null;
+  if(t.Retro||t.Fantasy)Region=null;
   else using(var path=Outline(ClientRectangle,U(t.XP?8:14)))Region=new Region(path);
   Invalidate(true);
  }
  protected override void OnPaint(PaintEventArgs e){
   base.OnPaint(e);
   var g=e.Graphics;var t=Theme.Current;
-  if(t.Retro){t.Edge(g,ClientRectangle);return;}
+  if(t.Retro||t.Fantasy){t.Edge(g,ClientRectangle);return;}
   g.SmoothingMode=SmoothingMode.AntiAlias;
   if(t.XP){
    using(var b=new LinearGradientBrush(ClientRectangle,Theme.Mix(t.Title,Color.White,22),Theme.Mix(t.Title,Color.Black,20),90f))
@@ -707,7 +734,7 @@ class Countdown:FloatingBar {
   var g=e.Graphics;var t=Theme.Current;
   var notice=new Rectangle(U(5),U(5),U(188),Height-U(10));
   if(t.Retro)using(var b=new SolidBrush(t.Title))g.FillRectangle(b,notice);
-  var color=t.Retro||t.XP?t.TitleText:t.Accent;
+  var color=t.Retro||t.XP||t.Fantasy?t.TitleText:t.Accent;
   g.SmoothingMode=SmoothingMode.AntiAlias;
   using(var p=new Pen(color,U(2))){
    g.DrawEllipse(p,U(17),U(15),U(18),U(18));
@@ -753,7 +780,7 @@ class RecordingBar:FloatingBar {
    actionFont=font;
   }
   t.StyleButton(button,!saving&&!t.XP);
-  if(t.Retro||t.XP)button.Region=null;
+  if(t.Retro||t.XP||t.Fantasy)button.Region=null;
   else using(var path=Outline(button.ClientRectangle,U(9)))button.Region=new Region(path);
  }
  public void Saving(){
@@ -769,7 +796,7 @@ class RecordingBar:FloatingBar {
   var g=e.Graphics;var t=Theme.Current;
   var badge=new Rectangle(U(9),U(9),U(83),U(44));
   var clock=new Rectangle(U(98),U(9),U(105),U(44));
-  var color=t.Retro||t.XP?t.TitleText:t.Accent;
+  var color=t.Retro||t.XP||t.Fantasy?t.TitleText:t.Accent;
   if(t.Retro){
    using(var b=new SolidBrush(t.Title))g.FillRectangle(b,badge);
    using(var b=new SolidBrush(t.Field))g.FillRectangle(b,clock);
@@ -781,7 +808,7 @@ class RecordingBar:FloatingBar {
   g.SmoothingMode=SmoothingMode.AntiAlias;
   using(var b=new SolidBrush(Color.FromArgb(160,color)))
    for(int i=0;i<6;i++)g.FillEllipse(b,U(16+i%2*5),U(23+i/2*7),U(3),U(3));
-  using(var b=new SolidBrush(saving?color:t.Retro||t.XP?Color.FromArgb(255,111,107):t.Accent))
+  using(var b=new SolidBrush(saving?color:t.Retro||t.XP||t.Fantasy?Color.FromArgb(255,111,107):t.Accent))
    g.FillEllipse(b,U(32),U(26),U(10),U(10));
   LabelText(g,saving?"END":"REC",new Rectangle(U(43),0,U(47),Height),color,15);
   var span=elapsed.Elapsed;
@@ -826,7 +853,7 @@ class Overlay:Form {
  int U(float x){return (int)Math.Round(x*scale);}
  bool RegionMode{get{return mode%2==1;}}
  static void Round(Graphics g,Color c,Rectangle r,int radius){
-  if(Theme.Current.Retro){using(var brush=new SolidBrush(c))g.FillRectangle(brush,r);if(c.A==255)Theme.Current.Edge(g,r,c==mint);return;}
+  if(Theme.Current.Retro||Theme.Current.Fantasy){using(var brush=new SolidBrush(c))g.FillRectangle(brush,r);if(c.A==255)Theme.Current.Edge(g,r,c==mint);return;}
   int d=radius*2;
   using(var path=new GraphicsPath()){
    path.AddArc(r.X,r.Y,d,d,180,90);path.AddArc(r.Right-d,r.Y,d,d,270,90);
@@ -874,7 +901,7 @@ class Overlay:Form {
    var r=cells[i];int x=r.X+r.Width/2,y=r.Y+r.Height/2;
    var theme=Theme.Current;
    if(i==6){
-    if(theme.XP)Theme.Luna(g,r,theme.Trim,hover==6,false);
+    if(theme.XP)Theme.Luna(g,r,theme.DarkXP?theme.Accent:theme.Trim,hover==6,false);
     else Round(g,hover==6?Theme.Mix(mint,theme.OnAccent,12):mint,r,U(12));
     string action=mode>2?"Record":"Capture";
     Icons.Draw(g,action,theme.OnAccent,r.Left+U(17),y-U(10),U(20));

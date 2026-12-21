@@ -1,0 +1,96 @@
+using System;
+using System.Drawing;
+using System.Windows.Forms;
+using System.Reflection;
+using System.Linq;
+using System.IO;
+using System.Runtime.InteropServices;
+
+class StudioTests {
+ [DllImport("user32.dll")]static extern IntPtr SendMessage(IntPtr window,int message,IntPtr w,IntPtr l);
+ [DllImport("user32.dll")]static extern IntPtr WindowFromPoint(Point p);
+ static void ScrollCheck(bool vertical){
+  using(var rail=new TimelineScroll(vertical){Width=vertical?20:240,Height=vertical?240:20,Maximum=99,LargeChange=20,SmallChange=2}){
+   int last=-1;rail.Scroll+=(s,e)=>last=e.NewValue;
+   Action<string,int> pointer=(name,n)=>typeof(TimelineScroll).GetMethod(name,BindingFlags.Instance|BindingFlags.NonPublic).Invoke(rail,new object[]{new MouseEventArgs(MouseButtons.Left,1,vertical?10:n,vertical?n:10,0)});
+   pointer("OnMouseDown",230);rail.Capture=false;Check(last==2,"step");
+   pointer("OnMouseDown",153);rail.Capture=false;Check(last==22,"page");
+   pointer("OnMouseDown",75);pointer("OnMouseMove",235);Check(last==80,"drag limit");
+   pointer("OnMouseMove",0);Check(last==0,"reverse drag");rail.Capture=false;
+  }
+ }
+ static void Check(bool ok,string what){if(!ok)throw new Exception(what);}
+ static void Draw(Form f,string path){
+  using(var bitmap=new Bitmap(f.Width,f.Height)){
+   f.DrawToBitmap(bitmap,new Rectangle(Point.Empty,bitmap.Size));bitmap.Save(path);
+  }
+ }
+ [DllImport("user32.dll")]static extern int GetWindowLong(IntPtr window,int index);
+ static void Layout(StudioWindow f){
+  Check((GetWindowLong(f.Handle,-16)&0x00C00000)==0,"native caption present");
+  var start=f.PointToScreen(Point.Empty);
+  Check(start.Y-f.Top<=start.X-f.Left+1,"extra top bar");
+  var caption=f.Controls.Cast<Control>().First(c=>c.GetType().Name=="CaptionStrip");
+  Check(caption.Width==f.ClientSize.Width,"caption width");
+  var p=caption.PointToScreen(new Point(200,caption.Height/2));
+  Check(SendMessage(f.Handle,132,IntPtr.Zero,(IntPtr)((p.Y<<16)|(p.X&65535))).ToInt32()==2,"drag region");
+  var buttons=caption.Controls.Cast<Button>().ToArray();
+  bool called=false;f.ShowPreferences=()=>called=true;
+  buttons.Single(b=>b.AccessibleName=="Settings").PerformClick();Check(called,"settings");
+  var pin=buttons.Single(b=>b.AccessibleName=="Always on top");
+  pin.PerformClick();Check(f.TopMost,"pin");pin.PerformClick();Check(!f.TopMost,"unpin");
+  var bar=f.Controls.Cast<Control>().FirstOrDefault(c=>c is Panel&&c!=caption);
+  var controls=(bar??f).Controls.Cast<Control>().OfType<Button>().Where(b=>b.Visible).ToArray();
+  foreach(var b in controls){
+   Check(b.Left>=0&&b.Right<=b.Parent.Width&&b.Top>=(bar==null?caption.Height:0),"clipped "+b.Text+" "+b.Bounds);
+   foreach(var other in controls)if(other!=b)Check(!b.Bounds.IntersectsWith(other.Bounds),"overlap "+b.Text+" "+other.Text);
+  }
+ }
+ [STAThread] static void Main(string[] args){
+  Application.EnableVisualStyles();
+  Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
+  ScrollCheck(false);ScrollCheck(true);
+  using(var photo=new Markup(args[0],(p,b)=>{},f=>{}))
+  using(var movie=new VideoEditor(new Movie{w=1280,h=800,pw=1280,ph=800,duration=32,file="Sunset.mp4"},args[1],p=>{},f=>{})){
+   typeof(VideoEditor).GetField("frame",BindingFlags.NonPublic|BindingFlags.Instance).SetValue(movie,new Bitmap(args[0]));
+   typeof(VideoEditor).GetField("closing",BindingFlags.NonPublic|BindingFlags.Instance).SetValue(movie,true);
+   photo.Text+="   ·   Sunset.png";
+   foreach(StudioWindow window in new StudioWindow[]{photo,movie}){
+    window.Icon=new Icon("Source/cptr.ico");
+    window.StartPosition=FormStartPosition.Manual;window.Location=new Point(-16000,0);
+    window.Show();Application.DoEvents();
+    foreach(var t in Theme.All){
+     Theme.Current=t;if(window==photo)photo.ApplyTheme();else movie.ApplyTheme();
+     window.Size=window.MinimumSize;Layout(window);
+     window.Size=new Size(1176,814);Layout(window);
+     if(t.DarkXP||t.Name=="Windows 95 Dark"||t.Name=="Moonwell")Draw(window,Path.Combine(args[1],window.GetType().Name+t.Name+".png"));
+    }
+    var title=window.Controls.Cast<Control>().First(c=>c.GetType().Name=="CaptionStrip");
+    var maximize=title.Controls.Cast<Button>().Single(b=>b.AccessibleName=="Maximize");
+    maximize.PerformClick();Application.DoEvents();
+    Check(window.WindowState==FormWindowState.Maximized,"maximize");Layout(window);
+    maximize.PerformClick();Application.DoEvents();
+    Check(window.WindowState==FormWindowState.Normal,"restore");Layout(window);
+    var top=window.PointToScreen(new Point(200,-1));
+    Check(SendMessage(window.Handle,132,IntPtr.Zero,(IntPtr)((top.Y<<16)|(top.X&65535))).ToInt32()==12,"top resize");
+    if(args.Length>2){
+     Theme.Current=Theme.Find("Midnight 95");
+     if(window==photo)photo.ApplyTheme();else movie.ApplyTheme();
+     window.Location=new Point(50,50);window.TopMost=true;window.Activate();
+     window.Refresh();Application.DoEvents();System.Threading.Thread.Sleep(350);
+     var caption=window.Controls.Cast<Control>().First(c=>c.GetType().Name=="CaptionStrip");
+     foreach(Button button in caption.Controls){
+      var pt=button.PointToScreen(new Point(button.Width/2,button.Height/2));
+      Check(WindowFromPoint(pt)==button.Handle,"live hit test "+button.AccessibleName);
+     }
+     using(var image=new Bitmap(window.Width,125)){
+      using(var g=Graphics.FromImage(image))g.CopyFromScreen(window.Location,Point.Empty,image.Size);
+      image.Save(Path.Combine(args[1],"live"+window.GetType().Name+".png"));
+     }
+    }
+    window.Hide();
+   }
+  }
+  Console.WriteLine("Studio caption actions, theme changes and toolbar layout passed");
+ }
+}

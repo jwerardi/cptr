@@ -110,7 +110,7 @@ sealed class StickerLibrary:IDisposable {
  public void Dispose(){foreach(var im in selected.Values)im.Dispose();selected.Clear();}
 }
 
-sealed class StickerPicker:Form {
+sealed class StickerPicker:StudioWindow {
  readonly StickerLibrary library;
  readonly Theme theme=Theme.Current;
  readonly ToolTip tips=new ToolTip();
@@ -148,6 +148,7 @@ sealed class StickerPicker:Form {
    StickerLibrary.ActivePack=(string)selector.SelectedItem;
    RefreshPack(personal);
   };
+  InstallDialogCaption(tile/80f);
   RefreshPack(personal);
  }
  void RefreshPack(bool personal){

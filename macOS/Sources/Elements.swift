@@ -14,6 +14,12 @@ extension Mark {
         rect.size.height = max(rect.height, 1)
         return rect
     }
+    var stickerTransform: CGAffineTransform {
+        guard angle != 0 else { return .identity }
+        let r = frame
+        return CGAffineTransform(translationX: r.midX, y: r.midY)
+            .rotated(by: angle).translatedBy(x: -r.midX, y: -r.midY)
+    }
     var margin: CGFloat {
         switch tool {
         case "Highlight": return width * 2
@@ -22,7 +28,8 @@ extension Mark {
         default: return width / 2
         }
     }
-    func hit(_ point: CGPoint, tolerance: CGFloat) -> Bool {
+    func hit(_ location: CGPoint, tolerance: CGFloat) -> Bool {
+        let point = location.applying(stickerTransform.inverted())
         let r = frame
         let pad = margin + tolerance
         guard r.insetBy(dx: -pad, dy: -pad).contains(point) else { return false }
@@ -49,6 +56,9 @@ extension Mark {
         return false
     }
     func outline(scale: CGFloat) {
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current?.cgContext.concatenate(stickerTransform)
         let pad = margin + 4/scale
         let r = frame.insetBy(dx: -pad, dy: -pad)
         let path = NSBezierPath(rect: r)
@@ -75,10 +85,28 @@ struct Manipulation {
     let start: CGPoint
     let threshold: CGFloat
     let resize: Bool
-    func changed(to point: CGPoint) -> Mark {
+    let twist: Bool
+    var centerBearing: CGFloat?
+    mutating func changed(to point: CGPoint) -> Mark {
         guard moved(to: point) else { return source }
         var next = source
-        let r = source.frame, page = source.page
+        let local = source.frame, page = source.page
+        if twist {
+            let x = start.x-local.midX, y = start.y-local.midY
+            let u = point.x-local.midX, v = point.y-local.midY
+            let from = hypot(x,y), to = hypot(u,v)
+            let longest = max(local.width, local.height)
+            let bearing = atan2(v,u)
+            if centerBearing == nil { centerBearing = bearing }
+            let initial = from < max(2,longest*0.09) ? (centerBearing ?? bearing) : atan2(y,x)
+            let ratio = 1 + (to-from)/max(from,longest*0.35)
+            let limit = max(1, min(page.width/local.width, page.height/local.height))
+            let factor = min(limit, max(min(1,6/longest), ratio))
+            next.angle = (source.angle + (to < 1 ? 0 : bearing-initial)).remainder(dividingBy: 2 * .pi)
+            next.placed = local.insetBy(dx: local.width*(1-factor)/2, dy: local.height*(1-factor)/2)
+            return next
+        }
+        let r = local.applying(source.stickerTransform)
         var dx = point.x-start.x, dy = point.y-start.y
         var sx: CGFloat = 1, sy: CGFloat = 1
         if resize {
@@ -107,7 +135,7 @@ struct Manipulation {
         }
         let affine = CGAffineTransform(a: sx,b: 0,c: 0,d: sy,tx: dx,ty: dy)
         next.points = source.points.map { $0.applying(affine) }
-        if source.sticker != nil { next.placed = r.applying(affine) }
+        if source.sticker != nil { next.placed = local.applying(affine) }
         return next
     }
     func moved(to point: CGPoint) -> Bool {

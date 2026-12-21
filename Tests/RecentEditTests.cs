@@ -7,6 +7,15 @@ class RecentEditTests {
  static void Main(){
   StickerTests.Run();
   ElementTests.Run();
+  string folder=Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N"));
+  try{
+   using(var dialog=Cptr.CapturePicker(folder)){
+    Check(dialog.InitialDirectory==folder&&Directory.Exists(folder),"configured capture folder");
+    var extensions=dialog.Filter.Split('|')[1].Split(';');
+    Check(extensions.Contains("*.png")&&extensions.Contains("*.mp4")&&
+     StickerLibrary.IsPicture("TEST.PNG")&&!StickerLibrary.IsPicture("TEST.MP4"),"mixed file picker");
+   }
+  }finally{if(Directory.Exists(folder))Directory.Delete(folder);}
   var gesture=new RecentEdit();
   int photos=0,movies=0;
   Check(!gesture.Press(true,0),"before first capture");
