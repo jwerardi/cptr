@@ -27,6 +27,14 @@ Use 1 through 9 for Pen, Highlight, Arrow, Box, Oval, Text, Blur, Pixelate and C
 
 Press Enter or Done to save a separate PNG with " - edited" in its name. cptr updates the clipboard if copying edited files is enabled. The original file stays intact, and its previous clipboard entry may remain in Windows clipboard history. Blur and pixelation are visual effects. Crop out sensitive information before sharing.
 
+## Select and adjust marks
+
+Click an existing mark on the canvas to select it and bring it to the front. Alt-click the overlap to bring the backmost mark forward. Shift-drag to move, or hold Ctrl and drag a corner to resize. A plain drag still draws with the current tool. Delete removes the selected mark. Esc cancels a drag or clears selection. Ctrl+Z and Ctrl+Y undo and redo changes, including drawing order.
+
+These controls work on strokes, highlights, arrows, shapes, text, stickers, blur and pixelation. Crop changes the canvas and can be undone. The remaining marks stay editable after a crop. In video, select a mark at a time when it is visible. Moving it leaves the timeline row and timing alone.
+
+Selection outlines only appear in the editor. Keep the editor open to continue adjusting individual marks. Saved PNGs and MP4s contain the finished pixels.
+
 ## Stickers
 
 Click **Stickers** or press **S** in either editor. Pick a [reaction or phrase](stickers.png), then click to stamp it. Drag outward from the center to set its size. Click again to reuse it. In video, drag the sticker's timeline edges to set when it appears.

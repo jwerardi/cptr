@@ -16,6 +16,8 @@ Hold **Shift + Alt** for three seconds to choose a region or the whole screen. O
 
 Pick a [sticker](docs/stickers.png) in either editor or drop in your own picture. Click to place it, or drag from the center to size it.
 
+Click a mark to bring it forward. **Shift-drag** moves it and **Ctrl-drag** resizes it. **Alt-click** reaches behind overlapping marks.
+
 Captures go to `Documents/cptr` and your clipboard. Edits save as a new file. Open Settings from the tray or menu bar to change shortcuts, the save folder or either clipboard option.
 
 [Windows guide](docs/windows.md) · [Mac guide](macOS/README.md) · [Build and release](docs/releasing.md) · [MIT license](LICENSE)

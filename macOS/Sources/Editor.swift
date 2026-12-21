@@ -2,18 +2,23 @@ import SwiftUI
 import AVKit
 import CoreImage
 
-private struct Mark: Identifiable {
+struct Mark: Identifiable {
     let id = UUID()
     var points: [CGPoint]
     let tool: String
     let color: NSColor
-    let width: CGFloat
+    var width: CGFloat
     let text: String
     var start: Double
     var end: Double
     var sticker: NSImage?
     var page: CGSize = .zero
+    var order = 0
+    var placed: CGRect?
+    var resizedFont: CGFloat?
+    var fontPixels: CGFloat { resizedFont ?? (width * 5 + 12) }
     var stickerRect: CGRect? {
+        if let placed { return placed }
         guard let sticker, let first = points.first, let last = points.last else { return nil }
         return Stickers.placement(sticker.size, page, first, last)
     }
@@ -32,7 +37,7 @@ private struct Mark: Identifiable {
         color.setStroke()
         switch tool {
         case "Text":
-            (text as NSString).draw(at: first, withAttributes: [.foregroundColor: color, .font: NSFont.boldSystemFont(ofSize: width * 5 + 12)])
+            (text as NSString).draw(at: first, withAttributes: [.foregroundColor: color, .font: NSFont.boldSystemFont(ofSize: fontPixels)])
             return
         case "Box": path.append(NSBezierPath(rect: box))
         case "Oval": path.append(NSBezierPath(ovalIn: box))
@@ -49,6 +54,12 @@ private struct Mark: Identifiable {
                 color.withAlphaComponent(0.38).setStroke()
                 path.lineWidth = width * 4
             }
+            if points.allSatisfy({ $0 == first }) {
+                (tool == "Highlight" ? color.withAlphaComponent(0.38) : color).setFill()
+                let r = path.lineWidth/2
+                NSBezierPath(ovalIn: CGRect(x:first.x-r,y:first.y-r,width:r*2,height:r*2)).fill()
+                return
+            }
             path.move(to: first)
             for point in points.dropFirst() { path.line(to: point) }
         }
@@ -62,7 +73,7 @@ private struct Mark: Identifiable {
         if let rect = stickerRect {
             area = rect
         } else if tool == "Text" {
-            area.size = (text as NSString).size(withAttributes: [.font: NSFont.boldSystemFont(ofSize: width * 5 + 12)])
+            area.size = (text as NSString).size(withAttributes: [.font: NSFont.boldSystemFont(ofSize: fontPixels)])
         } else {
             for point in points { area = area.union(CGRect(origin: point, size: CGSize(width: 1, height: 1))) }
         }
@@ -93,7 +104,26 @@ private struct Mark: Identifiable {
 private struct Ink: NSViewRepresentable {
     let marks: [Mark]
     let pixels: CGSize
+    let selected: UUID?
+    let pointer: (CGPoint, NSEvent.ModifierFlags, Int, CGFloat) -> Void
     final class Surface: NSView {
+        var selected: UUID?
+        var pointer: ((CGPoint, NSEvent.ModifierFlags, Int, CGFloat) -> Void)?
+        private func send(_ event: NSEvent, _ phase: Int) {
+            guard bounds.width > 0, pixels.width > 0 else { return }
+            let p = convert(event.locationInWindow, from: nil)
+            let scale = bounds.width/pixels.width
+            let pt = CGPoint(x: min(pixels.width,max(0,p.x/scale)), y: min(pixels.height,max(0,p.y/scale)))
+            pointer?(pt,event.modifierFlags,phase,scale)
+        }
+        override func mouseDown(with event: NSEvent) { send(event,0) }
+        override func mouseDragged(with event: NSEvent) { send(event,1) }
+        override func mouseUp(with event: NSEvent) { send(event,2) }
+        override func rightMouseDown(with event: NSEvent) {
+            if event.modifierFlags.contains(.control) { send(event,0) }
+        }
+        override func rightMouseDragged(with event: NSEvent) { send(event,1) }
+        override func rightMouseUp(with event: NSEvent) { send(event,2) }
         override var isFlipped: Bool { true }
         var marks = [Mark]()
         var pixels = CGSize.zero
@@ -101,10 +131,13 @@ private struct Ink: NSViewRepresentable {
             guard pixels.width > 0 else { return }
             NSGraphicsContext.current?.cgContext.scaleBy(x: bounds.width / pixels.width, y: bounds.height / pixels.height)
             for mark in marks { mark.draw() }
+            marks.first { $0.id == selected }?.outline(scale: bounds.width/pixels.width)
         }
     }
     func makeNSView(context: Context) -> Surface { Surface() }
     func updateNSView(_ view: Surface, context: Context) {
+        view.pointer = pointer
+        view.selected = selected
         view.marks = marks
         view.pixels = pixels
         view.needsDisplay = true
@@ -119,7 +152,9 @@ struct Editor: View {
     private let tools = ["Pen","Highlight","Arrow","Box","Oval","Text"]
     private let icons = ["pencil","highlighter","arrow.up.right","rectangle","oval","textformat"]
     @State private var marks = [Mark]()
-    @State private var undone = [Mark]()
+    @State private var history = [[Mark]]()
+    @State private var undone = [[Mark]]()
+    @State private var manipulation: Manipulation?
     @State private var draft: Mark?
     @State private var tool = 0
     @State private var pickerOpen = false
@@ -177,9 +212,8 @@ struct Editor: View {
                 ZStack {
                     if let photo { Image(nsImage: photo).resizable() }
                     if let player { VideoPlayer(player: player).allowsHitTesting(false) }
-                    Ink(marks: marks.filter { time >= $0.start && time <= $0.end } + (draft.map { [$0] } ?? []), pixels: pixels)
-                        .contentShape(Rectangle())
-                        .gesture(stroke(scale))
+                    Ink(marks: visible, pixels: pixels,
+                        selected: playing ? nil : (manipulation?.source.id ?? selected), pointer: pointer)
                 }.frame(width: pixels.width * scale, height: pixels.height * scale)
                     .dropDestination(for: URL.self) { urls, point in
                         player?.pause()
@@ -189,9 +223,7 @@ struct Editor: View {
                             let location = CGPoint(x: point.x/scale, y: point.y/scale)
                             let mark = Mark(points: [location], tool: "Sticker", color: .clear, width: 0, text: "",
                                             start: min(time, max(0,duration-0.1)), end: duration, sticker: image, page: pixels)
-                            marks.append(mark)
-                            selected = mark.id
-                            undone.removeAll()
+                            insert(mark)
                             notice = "Added to My stickers."
                             return true
                         } catch {
@@ -204,11 +236,14 @@ struct Editor: View {
             if let player { timing(player) }
             HStack {
                 Button("Undo", systemImage: "arrow.uturn.backward") {
-                    if let m = marks.popLast() { undone.append(m); selected = marks.last?.id }
-                }.disabled(marks.isEmpty).keyboardShortcut("z")
+                    if let state = history.popLast() { undone.append(marks); marks = state; selected = nil }
+                }.disabled(history.isEmpty).keyboardShortcut("z")
                 Button("Redo", systemImage: "arrow.uturn.forward") {
-                    if let m = undone.popLast() { marks.append(m); selected = m.id }
+                    if let state = undone.popLast() { history.append(marks); marks = state; selected = nil }
                 }.disabled(undone.isEmpty).keyboardShortcut("z", modifiers: [.command,.shift])
+                Button("Delete", systemImage: "trash") {
+                    if let id = selected { remember(); marks.removeAll { $0.id == id }; selected = nil }
+                }.disabled(selected == nil)
                 Spacer()
                 Text(notice).lineLimit(2).font(.caption)
                 Button("Save a copy", systemImage: "square.and.arrow.down") { save() }
@@ -227,17 +262,83 @@ struct Editor: View {
             if let observer { player?.removeTimeObserver(observer); self.observer = nil }
         }
     }
-    private func stroke(_ scale: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 0).onChanged { drag in
-            let pt = CGPoint(x: drag.location.x / scale, y: drag.location.y / scale)
-            if draft == nil {
-                player?.pause()
-                draft = Mark(points: [pt], tool: sticker == nil ? tools[tool] : "Sticker", color: NSColor(color), width: width, text: text,
-                             start: min(time, max(0,duration-0.1)), end: duration, sticker: sticker, page: pixels)
-            } else { draft?.points.append(pt) }
-        }.onEnded { _ in
-            if let draft { marks.append(draft); selected = draft.id; undone.removeAll() }
+    private var ordered: [Mark] { marks.sorted { $0.order < $1.order } }
+    private var visible: [Mark] {
+        var result = ordered.filter { time >= $0.start && time <= $0.end && $0.id != manipulation?.source.id }
+        if let draft { result.append(draft) }
+        return result
+    }
+    private var nextOrder: Int { (marks.map { $0.order }.max() ?? 0) + 1 }
+    private func remember() {
+        history.append(marks)
+        undone.removeAll()
+    }
+    private func insert(_ item: Mark) {
+        remember()
+        var mark = item
+        mark.order = nextOrder
+        marks.append(mark)
+        selected = mark.id
+    }
+    private func focus(_ item: Mark, changed: Bool) {
+        guard let i = marks.firstIndex(where: { $0.id == item.id }) else { return }
+        if changed || ordered.last?.id != item.id {
+            remember()
+            var mark = item
+            mark.order = nextOrder
+            marks[i] = mark
+        }
+        selected = item.id
+        notice = "Shift-drag to move · Control-drag to resize · Option-click behind"
+    }
+    private func newMark(at point: CGPoint) -> Mark {
+        Mark(points: [point], tool: sticker == nil ? tools[tool] : "Sticker", color: NSColor(color), width: width, text: text,
+             start: min(time, max(0,duration-0.1)), end: duration, sticker: sticker, page: pixels)
+    }
+    private func pointer(_ point: CGPoint, flags: NSEvent.ModifierFlags, phase: Int, scale: CGFloat) {
+        if phase == 0 {
+            player?.pause()
+            playing = false
+            let behind = flags.contains(.option)
+            var candidates = ordered.filter { time >= $0.start && time <= $0.end }
+            if !behind { candidates.reverse() }
+            let resize = flags.contains(.control) || flags.contains(.command)
+            let move = flags.contains(.shift)
+            let pad = 5/scale
+            var target: Mark?
+            if resize || move, let current = candidates.first(where: { $0.id == selected }) {
+                let d = current.margin + pad*2
+                if current.frame.insetBy(dx: -d,dy: -d).contains(point) { target = current }
+            }
+            if target == nil { target = candidates.first { $0.hit(point, tolerance: pad) } }
+            if target == nil { target = candidates.first { ($0.tool == "Box" || $0.tool == "Oval") && $0.frame.contains(point) } }
+            if let target {
+                manipulation = Manipulation(source: target,start: point,move: move,resize: resize)
+                draft = target
+            } else {
+                selected = nil
+                manipulation = nil
+                draft = (move || resize || behind) ? nil : newMark(at: point)
+            }
+            return
+        }
+        if let drag = manipulation {
+            let d = hypot(point.x-drag.start.x, point.y-drag.start.y)
+            if !drag.resize && !drag.move && d*scale >= 4 {
+                manipulation = nil
+                selected = nil
+                draft = newMark(at: drag.start)
+                draft?.points.append(point)
+            } else { draft = drag.changed(to: point) }
+        } else { draft?.points.append(point) }
+        if phase == 2 {
+            if let draft {
+                if let drag = manipulation {
+                    focus(draft, changed: (drag.resize || drag.move) && point != drag.start)
+                } else { insert(draft) }
+            }
             draft = nil
+            manipulation = nil
         }
     }
     private func timing(_ p: AVPlayer) -> some View {
@@ -259,11 +360,11 @@ struct Editor: View {
             if let i = marks.firstIndex(where: { $0.id == selected }) {
                 HStack {
                     Menu("Annotation \(i+1) · \(marks[i].tool)") {
-                        ForEach(marks.indices, id: \.self) { j in Button("\(j+1) · \(marks[j].tool)") { selected = marks[j].id } }
+                        ForEach(marks.indices, id: \.self) { j in Button("\(j+1) · \(marks[j].tool)") { focus(marks[j], changed: false) } }
                     }.frame(width: 190)
                     Text(String(format: "%.2f – %.2f s", marks[i].start, marks[i].end)).monospacedDigit()
-                    Button("Set in", systemImage: "arrow.right.to.line") { marks[i].start = time }.disabled(time >= marks[i].end)
-                    Button("Set out", systemImage: "arrow.left.to.line") { marks[i].end = time }.disabled(time <= marks[i].start)
+                    Button("Set in", systemImage: "arrow.right.to.line") { remember(); marks[i].start = time }.disabled(time >= marks[i].end)
+                    Button("Set out", systemImage: "arrow.left.to.line") { remember(); marks[i].end = time }.disabled(time <= marks[i].start)
                 }
             }
         }
@@ -273,7 +374,7 @@ struct Editor: View {
         do {
             let file = try Files.next(photo == nil ? "mp4" : "png", edited: true)
             if let photo {
-                guard let image = Mark.render(marks, size: pixels, base: photo) else { throw CocoaError(.fileWriteUnknown) }
+                guard let image = Mark.render(ordered, size: pixels, base: photo) else { throw CocoaError(.fileWriteUnknown) }
                 try Files.png(image, to: file)
                 done(file)
                 return
@@ -281,7 +382,7 @@ struct Editor: View {
             guard let asset = player?.currentItem?.asset,
                   let export = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetHighestQuality)
             else { throw CocoaError(.fileWriteUnknown) }
-            let overlays = try marks.map { mark -> (Double,Double,CIImage) in
+            let overlays = try ordered.map { mark -> (Double,Double,CIImage) in
                 return (mark.start, mark.end, try mark.layer(in: pixels))
             }
             export.videoComposition = AVVideoComposition(asset: asset, applyingCIFiltersWithHandler: { request in

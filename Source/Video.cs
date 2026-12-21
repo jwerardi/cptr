@@ -13,12 +13,15 @@ using System.Linq;
 
 sealed class Cue {
  public Stroke art;
+ public long order;
  public double start,end;
  public Cue Clone(){return (Cue)MemberwiseClone();}
 }
 sealed class Cut {
  public double left,right;
  public List<Cue> cues=new List<Cue>();
+ public IEnumerable<Cue> Ordered{get{return cues.OrderBy(c=>c.order);}}
+ public long NextOrder{get{return cues.Count==0?0:cues.Max(c=>c.order)+1;}}
  public Cut Clone(){return new Cut{left=left,right=right,cues=cues.Select(c=>c.Clone()).ToList()};}
 }
 sealed class Movie {
@@ -99,7 +102,7 @@ sealed class Movie {
    var inputs=new StringBuilder("-v error -nostdin -n -ss "+N(cut.left)+" -t "+N(cut.right-cut.left)+" -i "+Q(file));
    var graph=new StringBuilder("[0:V:0]setpts=PTS-STARTPTS,format=yuv444p[v0];");
    int index=0,input=0;
-   foreach(var c in cut.cues){
+   foreach(var c in cut.Ordered){
     if(c.end<=cut.left||c.start>=cut.right)continue;
     var s=c.art;var r=s.Bounds;
     string on="enable='gte(t,"+N(c.start-cut.left)+")*lt(t,"+N(c.end-cut.left)+")'";
@@ -172,6 +175,24 @@ sealed class VideoEditor:Form {
  int mode;
  Color color=Color.FromArgb(255,70,85);
  Stroke draft;
+ ElementDrag manipulation;
+ Stroke preview;
+ void EndManipulation(){manipulation=null;preview=null;}
+ void FocusCue(int index,Stroke item){
+  var cue=cut.cues[index];
+  if(cue.art!=item||cut.Ordered.Last()!=cue){
+   SaveState();cue.order=cut.NextOrder;cue.art=item;
+  }
+  if(index<firstRow||index>=firstRow+Rows)firstRow=Math.Max(0,index-Rows+1);
+  SelectRow(index,false);
+ }
+ bool VisibleNow(Cue cue){return time>=cue.start&&time<cue.end;}
+ IEnumerable<Stroke> VisibleArt(){
+  foreach(var cue in cut.Ordered)
+   if(VisibleNow(cue)&&(manipulation==null||cue!=cut.cues[manipulation.index]))yield return cue.art;
+  if(preview!=null)yield return preview;
+ }
+ float ViewScale{get{return (float)view.Width/movie.w;}}
  TextBox text;
  Bitmap frame;
  Process reader;
@@ -393,20 +414,24 @@ sealed class VideoEditor:Form {
   LabelAt(g,"Zoom  "+zoom+"×    "+Clock(origin)+" – "+Clock(origin+Duration),ClientSize.Width-U(289),Y-U(23),U(285),band);
   if(frame!=null){
    Bitmap composed=null;
-   bool filter=cut.cues.Any(c=>c.start<=time&&time<c.end&&(c.art.tool==Mark.Blur||c.art.tool==Mark.Pixelate));
-   if(filter)foreach(var cue in cut.cues)if(cue.start<=time&&time<cue.end){
+   var visible=VisibleArt().ToArray();
+   bool filter=visible.Any(a=>a.tool==Mark.Blur||a.tool==Mark.Pixelate);
+   if(filter)foreach(var s in visible){
     if(composed==null)composed=new Bitmap(frame);
-    var s=cue.art;if(s.tool!=Mark.Blur&&s.tool!=Mark.Pixelate){using(var layer=Graphics.FromImage(composed)){layer.ScaleTransform((float)movie.pw/movie.w,(float)movie.ph/movie.h);s.Draw(layer);}continue;}
+    if(s.tool!=Mark.Blur&&s.tool!=Mark.Pixelate){using(var layer=Graphics.FromImage(composed)){layer.ScaleTransform((float)movie.pw/movie.w,(float)movie.ph/movie.h);s.Draw(layer);}continue;}
     var art=new Stroke{tool=s.tool,color=s.color,width=Math.Max(1,s.width*movie.pw/movie.w),text=s.text};
     foreach(var pt in s.points)art.points.Add(new Point(pt.X*movie.pw/movie.w,pt.Y*movie.ph/movie.h));
     art.Apply(ref composed);
 
    }
    g.DrawImage(composed??frame,view);if(composed!=null)composed.Dispose();
-   if(!filter||draft!=null&&text==null){
+   if(!filter||draft!=null&&text==null||preview!=null||selected>=0){
     var state=g.Save();g.SetClip(view);g.TranslateTransform(view.X,view.Y);g.ScaleTransform((float)view.Width/movie.w,(float)view.Height/movie.h);
-    if(!filter)foreach(var cue in cut.cues)if(cue.start<=time&&time<cue.end)cue.art.Draw(g);
+    if(!filter)foreach(var art in visible)art.Draw(g);
     if(draft!=null&&text==null)draft.Draw(g);
+    if(preview!=null)preview.Selection(g,ViewScale,mint);
+    else if(selected>=0&&!playing&&draft==null&&Low==High&&VisibleNow(cut.cues[selected]))
+     cut.cues[selected].art.Selection(g,ViewScale,mint);
     g.Restore(state);
    }
   }
@@ -428,13 +453,14 @@ sealed class VideoEditor:Form {
   if(selected>=0)hint="Shift-click to select a range   ·   Ctrl+A selects all   ·   "+Clock(cut.cues[selected].start)+" – "+Clock(cut.cues[selected].end);
   if(High>Low)hint=(High-Low+1)+" selected   ·   Tracks "+(Low+1)+"–"+(High+1)+"   ·   Longest "+Clock(Longest(cut))+"   ·   Drag edges for equal lengths   ·   Esc clears";
   if(mode==StickerMode&&High<=Low)hint="Stickers   ·   Click to place   ·   Drag from center to size   ·   S to choose another";
+  if(preview!=null||selected>=0&&Low==High)hint="Shift-drag to move   ·   Ctrl-drag to resize   ·   Alt-click behind   ·   Shift-click tracks to select a range";
   LabelAt(g,status==""?hint:status,U(14),ClientSize.Height-U(27),ClientSize.Width-U(28),status==""?Theme.Current.Muted:mint);
  }
  Point Map(Point p){return new Point((int)Limit((p.X-view.X)*(double)movie.w/view.Width,0,movie.w-1),(int)Limit((p.Y-view.Y)*(double)movie.h/view.Height,0,movie.h-1));}
  void Add(){
   SaveState();
   double at=Limit(time,0,movie.duration-MinLen);
-  cut.cues.Add(new Cue{art=draft,start=at,end=Math.Min(movie.duration,at+3)});
+  cut.cues.Add(new Cue{art=draft,start=at,end=Math.Min(movie.duration,at+3),order=cut.NextOrder});
   selected=rangeAnchor=cut.cues.Count-1;firstRow=Math.Max(0,selected-Rows+1);draft=null;RefreshUi();
  }
  void CommitText(){
@@ -465,7 +491,7 @@ sealed class VideoEditor:Form {
   PointerDown(e,(ModifierKeys&Keys.Shift)!=0);
  }
  void PointerDown(MouseEventArgs e,bool extend){
-  if(busy||e.Button!=MouseButtons.Left)return;
+  if(busy||manipulation!=null||e.Button!=MouseButtons.Left)return;
   CommitText();ActiveControl=null;
   if(OnDivider(e.Y)){
    splitting=true;gripOffset=e.Y-Y;Capture=true;Cursor=Cursors.SizeNS;Invalidate();return;
@@ -480,7 +506,7 @@ sealed class VideoEditor:Form {
     if(i>=cut.cues.Count||i>=firstRow+Rows)return;
     if(extend){SelectRow(i,true);return;}
     dragRow=i;
-    if(!Chosen(i)||e.X<X-U(6))SelectRow(i,false);
+    if(!Chosen(i)||e.X<X-U(6))FocusCue(i,cut.cues[i].art);
    }
    oldStart=trim?cut.left:cut.cues[dragRow].start;oldEnd=trim?cut.right:cut.cues[dragRow].end;
    if(e.X<X-U(6)||oldEnd<=origin||oldStart>=origin+Duration){Jump(oldStart);return;}
@@ -492,15 +518,39 @@ sealed class VideoEditor:Form {
   }
   if(!view.Contains(e.Location)||frame==null)return;
   Stop();
-  draft=new Stroke{tool=(Mark)mode,width=width,color=color};draft.points.Add(Map(e.Location));
+  CanvasDown(Map(e.Location),ModifierKeys);
+ }
+ void CanvasDown(Point at,Keys keys){
+  bool modified=(keys&(Keys.Shift|Keys.Control))!=0;
+  var cues=cut.Ordered.Where(VisibleNow).ToList();
+  int current=selected>=0&&Low==High?cues.IndexOf(cut.cues[selected]):-1;
+  int hit=ElementDrag.Pick(cues.Select(c=>c.art).ToList(),at,(int)Math.Ceiling(5/ViewScale),current,modified,(keys&Keys.Alt)!=0);
+  if(hit>=0){
+   var cue=cues[hit];
+   manipulation=new ElementDrag(cue.art,cut.cues.IndexOf(cue),at,new Size(movie.w,movie.h),keys);
+   preview=cue.art;Cursor=manipulation.Cursor;Capture=true;Invalidate(view);return;
+  }
+  SelectRow(-1,false);
+  if(!modified&&(keys&Keys.Alt)==0)BeginStroke(at);
+ }
+ void BeginStroke(Point at){
+  draft=new Stroke{tool=(Mark)mode,width=width,color=color};draft.points.Add(at);
   if(mode==StickerMode){draft.tool=Mark.Sticker;draft.sticker=stickers.Current;draft.page=new Size(movie.w,movie.h);}
   if(mode==(int)Mark.Text){
-   text=new TextBox{Location=new Point(Math.Min(e.X,ClientSize.Width-U(215)),e.Y),Width=U(200),Font=Font};
+   text=new TextBox{Location=new Point(Math.Min(view.X+(int)(at.X*ViewScale),ClientSize.Width-U(215)),view.Y+(int)(at.Y*ViewScale)),Width=U(200),Font=Font};
    Controls.Add(text);text.Focus();
   }else Capture=true;
  }
  protected override void OnMouseMove(MouseEventArgs e){
   if(busy)return;
+  if(manipulation!=null){
+   var at=Map(e.Location);
+   if(manipulation.Drawing(at,(int)Math.Ceiling(4/ViewScale))){
+    var start=manipulation.start;EndManipulation();SelectRow(-1,false);
+    if(mode==(int)Mark.Text)Capture=false;
+    BeginStroke(start);
+   }else{preview=manipulation.Preview(at);Invalidate(view);return;}
+  }
   if(splitting){
    fraction=Limit(1-(e.Y-gripOffset)/(double)ClientSize.Height,U(213)/(double)ClientSize.Height,1-U(176)/(double)ClientSize.Height);
    LayoutVideo();return;
@@ -545,8 +595,14 @@ sealed class VideoEditor:Form {
  }
  protected override void OnMouseUp(MouseEventArgs e){
   if(busy||e.Button!=MouseButtons.Left)return;
+  if(manipulation!=null){
+   OnMouseMove(e);
+   if(manipulation!=null){
+    FocusCue(manipulation.index,preview);EndManipulation();Capture=false;Invalidate();return;
+   }
+  }
   if(splitting){splitting=false;Capture=false;RefreshUi();return;}
-  if(drag>0&&drag<4&&!moved)SelectRow(dragRow,false);
+  if(drag>0&&drag<4&&!moved)FocusCue(dragRow,cut.cues[dragRow].art);
   if(draft!=null&&text==null){
    OnMouseMove(e);var r=draft.Bounds;
    if(mode==StickerMode||mode<=1||mode==2&&draft.points.Count>1||r.Width>1&&r.Height>1)Add();else draft=null;
@@ -561,11 +617,12 @@ sealed class VideoEditor:Form {
  }
  protected override void OnMouseCaptureChanged(EventArgs e){
   base.OnMouseCaptureChanged(e);
-  if(!Capture){splitting=false;drag=-1;}
+  if(!Capture){splitting=false;drag=-1;if(manipulation!=null){EndManipulation();Invalidate();}}
  }
  protected override bool ProcessCmdKey(ref Message msg,Keys key){
   if(busy)return true;
   if(key==Keys.Escape){
+   EndManipulation();
    if(text!=null){text.Dispose();text=null;}
    draft=null;drag=-1;splitting=false;Capture=false;Stop();SelectRow(-1,false);return true;
   }
@@ -573,7 +630,7 @@ sealed class VideoEditor:Form {
    if(key==Keys.Enter){CommitText();return true;}
    return base.ProcessCmdKey(ref msg,key);
   }
-  if(drag>=0||draft!=null||splitting)return true;
+  if(drag>=0||draft!=null||splitting||manipulation!=null)return true;
   if(key==(Keys.Control|Keys.A)&&cut.cues.Count>0){rangeAnchor=0;SelectRow(cut.cues.Count-1,true);return true;}
   if(key==Keys.Space){Toggle();return true;}
   if(key==Keys.Left||key==Keys.Right){Jump(time+(key==Keys.Left?-.1:.1));return true;}

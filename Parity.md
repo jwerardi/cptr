@@ -28,6 +28,10 @@ The Windows x64 EXE and Mac universal ZIP share VERSION and the same draft relea
 
 Both editors share the same 20 reactions and 10 phrases across platforms. Both implementations support picture import, drag and drop, reusable local stickers, aspect-preserving placement and timed video marks. Windows tests cover embedded assets, sizing, simulated file drops, undo and redo, transparency and video frames before, during and after a cue. Mac compilation and on-device tests remain pending.
 
+## Selecting, moving and resizing
+
+The two implementations support selection, front promotion, reaching a covered mark with Alt or Option, Shift-drag to move and Control-drag to resize. Commands operate on the current editing session. Video timing and track order are independent of drawing order. Windows tests cover each tool, overlapping marks, cropping, undo, redo, movement and resizing. Simulated editor input and exported video frames verified promotion and timing. Mac source parsing passed. Controls and rendering still need on-device verification on macOS.
+
 ## Verification for each change
 
 1. Describe the shared behavior and any intentional OS differences. Apple's screenshot shortcut takeover is Mac-specific.

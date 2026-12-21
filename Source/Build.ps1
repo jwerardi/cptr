@@ -17,12 +17,12 @@ using System.Reflection;
 [assembly:AssemblyInformationalVersion("$version")]
 [assembly:AssemblyCopyright("Copyright (c) 2026 cptr contributors. MIT License.")]
 "@ | Set-Content $metadata -Encoding UTF8
- $sources = @('Cptr.cs','Markup.cs','Video.cs','Theme.cs','Icons.cs','Stickers.cs',$metadata)
+ $sources = @('Cptr.cs','Markup.cs','Video.cs','Theme.cs','Icons.cs','Stickers.cs','Elements.cs',$metadata)
  $flags = @('/nologo','/optimize+','/platform:x64','/codepage:65001',"/resource:$root\LICENSE,cptr.LICENSE")
  foreach ($sticker in Get-ChildItem "$root\Stickers" -Filter '*.png') {
   $flags += "/resource:$($sticker.FullName),cptr.Stickers.$($sticker.Name)"
  }
- & $compiler @flags /target:exe /main:RecentEditTests "/out:$stage\Tests.exe" @sources "$root\Tests\RecentEditTests.cs" "$root\Tests\StickerTests.cs"
+ & $compiler @flags /target:exe /main:RecentEditTests "/out:$stage\Tests.exe" @sources "$root\Tests\RecentEditTests.cs" "$root\Tests\StickerTests.cs" "$root\Tests\ElementTests.cs"
  if ($LASTEXITCODE) {throw 'Test compilation failed'}
  & "$stage\Tests.exe"
  if ($LASTEXITCODE) {throw 'Tests failed'}

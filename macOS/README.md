@@ -41,6 +41,8 @@ Settings has separate switches for copying captures and copying edited images an
 
 Draw with Pen, Highlight, Arrow, Box, Oval or Text. Use Undo and Redo or change color and width. In a recording, seek to the desired time, draw, then select an annotation and use Set in and Set out to adjust its visibility. Save a copy exports PNG or MP4. Wait for export to finish before quitting. The app uses native Mac styling. Windows themes, crop, blur, pixelation, font selection, multitrack group editing and clip trimming are not included. Selection is live until capture. Drag outside the current selection to redraw it.
 
+Click a mark in the image or video to bring it to the front. Shift-drag to move it and Control-drag to resize it. Command-drag also resizes. Option-click the overlap to reach a covered mark. Undo and Redo include changes to position, size and drawing order. Selecting a video mark keeps its timing and annotation number. Exports omit selection outlines and flatten the marks.
+
 ## Stickers
 
 Choose **Stickers** in either editor. Pick a [reaction or phrase](../docs/stickers.png), click to place it or drag from the center to size it. In video, adjust visibility with Set in and Set out.
@@ -62,3 +64,4 @@ Use **Import** or drop pictures into the picker. Dropping onto the canvas also p
 
 7. Save a screenshot, type unrelated text, wait 30 seconds and test ⇧⌥E twice. Repeat with a recording and verify the video editor appears. Hold E to check repeat suppression and test again after 61 seconds to verify expiry.
 8. Check the picker for 20 reactions and 10 phrases. Import a transparent PNG, place it on both types of capture, undo and redo, and inspect the saved image and video at the chosen times.
+9. Make overlapping marks. Click the lower mark to bring it forward, then Option-click the overlap. Test moving and resizing each type, undo and redo. Check PNG and video exports for drawing order, timing and absence of selection outlines.

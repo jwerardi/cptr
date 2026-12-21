@@ -8,7 +8,7 @@ using System.IO;
 
 enum Mark { Pen, Highlight, Arrow, Box, Oval, Text, Blur, Pixelate, Crop, Sticker }
 
-sealed class Stroke {
+sealed partial class Stroke {
  public Mark tool;
  public Bitmap sticker;
  public Size page;
@@ -17,11 +17,11 @@ sealed class Stroke {
  public string text;
  public string family="Segoe UI";
  public int textSize;
- public readonly List<Point> points=new List<Point>();
+ public List<Point> points=new List<Point>();
  public Rectangle Bounds {
   get{
    Point a=points[0],b=points[points.Count-1];
-   if(tool==Mark.Sticker)return StickerLibrary.Place(sticker.Size,page,a,b);
+   if(tool==Mark.Sticker)return placed??StickerLibrary.Place(sticker.Size,page,a,b);
    return Rectangle.FromLTRB(Math.Min(a.X,b.X),Math.Min(a.Y,b.Y),Math.Max(a.X,b.X)+1,Math.Max(a.Y,b.Y)+1);
   }
  }
@@ -49,7 +49,7 @@ sealed class Stroke {
     case Mark.Box:g.DrawRectangle(pen,r.X,r.Y,r.Width-1,r.Height-1);break;
     case Mark.Oval:g.DrawEllipse(pen,r);break;
     case Mark.Text:
-     using(var font=new Font(family,textSize>0?textSize:14+width*3,FontStyle.Bold,GraphicsUnit.Pixel))
+     using(var font=new Font(family,FontPixels,FontStyle.Bold,GraphicsUnit.Pixel))
      using(var brush=new SolidBrush(color))g.DrawString(text,font,brush,a,StringFormat.GenericTypographic);
      break;
     default:
@@ -66,6 +66,8 @@ sealed class Stroke {
    var next=image.Clone(r,PixelFormat.Format32bppArgb);image.Dispose();image=next;return;
   }
   if(tool==Mark.Pixelate||tool==Mark.Blur){
+   r.Intersect(new Rectangle(Point.Empty,image.Size));
+   if(r.Width<1||r.Height<1)return;
    bool blur=tool==Mark.Blur;
    int block=Math.Max(4,width*(blur?2:4));
    using(var cut=image.Clone(r,PixelFormat.Format32bppArgb))
@@ -89,23 +91,49 @@ sealed class Stroke {
 sealed class CanvasHistory:IDisposable {
  readonly Bitmap source;
  public Bitmap image;
- readonly List<Stroke> edits=new List<Stroke>();
- int index;
- public bool CanUndo{get{return index>0;}}
- public bool CanRedo{get{return index<edits.Count;}}
+ sealed class State {
+  public Rectangle crop;
+  public List<Stroke> marks=new List<Stroke>();
+  public State Copy(){return new State{crop=crop,marks=new List<Stroke>(marks)};}
+ }
+ State current=new State();
+ readonly Stack<State> undo=new Stack<State>(),redo=new Stack<State>();
+ public IList<Stroke> Items{get{return current.marks;}}
+ public bool CanUndo{get{return undo.Count>0;}}
+ public bool CanRedo{get{return redo.Count>0;}}
  public CanvasHistory(string path){
   using(var file=new Bitmap(path))source=new Bitmap(file);
   image=new Bitmap(source);
+  current.crop=new Rectangle(Point.Empty,source.Size);
  }
+ void Remember(){undo.Push(current.Copy());redo.Clear();}
  public void Add(Stroke s){
-  s.Apply(ref image);edits.RemoveRange(index,edits.Count-index);edits.Add(s);index++;
+  Remember();
+  if(s.tool==Mark.Crop){
+   var r=s.Bounds;
+   current.crop=new Rectangle(current.crop.X+r.X,current.crop.Y+r.Y,r.Width,r.Height);
+   var list=new List<Stroke>();
+   foreach(var mark in Items){
+    if(Rectangle.Inflate(mark.Frame,mark.PaddingPixels,mark.PaddingPixels).IntersectsWith(r))
+     list.Add(mark.Offset(-r.X,-r.Y));
+   }
+   current.marks=list;Render();
+  }else{current.marks.Add(s);s.Apply(ref image);}
  }
- public void Undo(){
-  if(!CanUndo)return;
-  image.Dispose();image=new Bitmap(source);index--;
-  for(int i=0;i<index;i++)edits[i].Apply(ref image);
+ public Bitmap Compose(int omit){
+  var result=source.Clone(current.crop,PixelFormat.Format32bppArgb);
+  for(int i=0;i<Items.Count;i++)if(i!=omit)Items[i].Apply(ref result);
+  return result;
  }
- public void Redo(){if(CanRedo)edits[index++].Apply(ref image);}
+ void Render(){var next=Compose(-1);image.Dispose();image=next;}
+ public void Change(int index,Stroke front){
+  if(index==Items.Count-1&&front==Items[index])return;
+  Remember();current.marks.RemoveAt(index);
+  if(front!=null)current.marks.Add(front);
+  Render();
+ }
+ public void Undo(){if(CanUndo){redo.Push(current);current=undo.Pop();Render();}}
+ public void Redo(){if(CanRedo){undo.Push(current);current=redo.Pop();Render();}}
  public string Save(string original){
   string stem=Path.Combine(Path.GetDirectoryName(original),Path.GetFileNameWithoutExtension(original)+" - edited");
   for(int i=1;;i++){
@@ -140,6 +168,14 @@ sealed class Markup:Form {
  int width=4;
  Color color=Color.FromArgb(255,74,91);
  Stroke draft;
+ ElementDrag manipulation;
+ Bitmap underneath;
+ Stroke preview;
+ int selected=-1;
+ void EndManipulation(){
+  manipulation=null;preview=null;
+  if(underneath!=null){underneath.Dispose();underneath=null;}
+ }
  TextBox entry;
  Rectangle canvas;
  float scale=1;
@@ -173,7 +209,7 @@ sealed class Markup:Form {
    SelectMode(Mark.Sticker);
    if(canvas.Contains(at)){
     var s=new Stroke{tool=Mark.Sticker,sticker=stickers.Current,page=doc.image.Size};
-    s.points.Add(Map(at));doc.Add(s);RefreshBar();
+    s.points.Add(Map(at));doc.Add(s);selected=-1;RefreshBar();
    }
   });
   picker=AddButton("Color…",9,49,83,35,PickColor,false);
@@ -281,6 +317,7 @@ sealed class Markup:Form {
  }
  static bool Dark(Color c){return 299*c.R+587*c.G+114*c.B<145000;}
  void SelectMode(Mark m){
+  selected=-1;
   mode=m;if(m==Mark.Highlight)color=colors[1].BackColor;
   RefreshBar();
  }
@@ -297,11 +334,18 @@ sealed class Markup:Form {
   var g=e.Graphics;
   g.InterpolationMode=scale>=1?InterpolationMode.NearestNeighbor:InterpolationMode.Bilinear;
   g.PixelOffsetMode=PixelOffsetMode.Half;
-  g.DrawImage(doc.image,canvas,0,0,doc.image.Width,doc.image.Height,GraphicsUnit.Pixel);
+  g.DrawImage(underneath??doc.image,canvas,0,0,doc.image.Width,doc.image.Height,GraphicsUnit.Pixel);
+  if(preview!=null||selected>=0&&selected<doc.Items.Count){
+   var state=g.Save();g.SetClip(canvas);g.TranslateTransform(canvas.X,canvas.Y);g.ScaleTransform(scale,scale);
+   var item=preview??doc.Items[selected];
+   if(underneath!=null)item.Draw(g);
+   item.Selection(g,scale,mint);g.Restore(state);
+  }
   if(draft!=null&&entry==null){
    var state=g.Save();g.SetClip(canvas);g.TranslateTransform(canvas.X,canvas.Y);g.ScaleTransform(scale,scale);draft.Draw(g);g.Restore(state);
   }
   string hint=mode==Mark.Sticker?"Click to place   ·   Drag from center to size":mode==Mark.Text?"Click to type   ·   Enter places text":mode==Mark.Crop?"Drag to crop   ·   Release to apply":"Drag to draw   ·   1–9 tools";
+  if(preview!=null||selected>=0)hint="Shift-drag to move   ·   Ctrl-drag to resize   ·   Alt-click behind";
   if(Theme.Current.Retro||Theme.Current.XP){
    var footer=new Rectangle(0,ClientSize.Height-32,ClientSize.Width,32);
    using(var brush=new SolidBrush(ink))g.FillRectangle(brush,footer);
@@ -313,9 +357,24 @@ sealed class Markup:Form {
   return new Point(Math.Max(0,Math.Min(doc.image.Width-1,(int)((p.X-canvas.X)/scale))),Math.Max(0,Math.Min(doc.image.Height-1,(int)((p.Y-canvas.Y)/scale))));
  }
  protected override void OnMouseDown(MouseEventArgs e){
-  if(e.Button!=MouseButtons.Left||!canvas.Contains(e.Location)||draft!=null&&entry==null)return;
+  CanvasDown(e,ModifierKeys);
+ }
+ void CanvasDown(MouseEventArgs e,Keys keys){
+  if(e.Button!=MouseButtons.Left||!canvas.Contains(e.Location)||draft!=null&&entry==null||manipulation!=null)return;
   CommitText();
-  draft=new Stroke{tool=mode,color=color,width=width};draft.points.Add(Map(e.Location));
+  var point=Map(e.Location);
+  bool modified=(keys&(Keys.Shift|Keys.Control))!=0;
+  int i=ElementDrag.Pick(doc.Items,point,(int)Math.Ceiling(5/scale),selected,modified,(keys&Keys.Alt)!=0);
+  if(i>=0){
+   manipulation=new ElementDrag(doc.Items[i],i,point,doc.image.Size,keys);
+   preview=manipulation.original;
+   Cursor=manipulation.Cursor;Capture=true;Invalidate(canvas);return;
+  }
+  selected=-1;Invalidate(canvas);
+  if(!modified&&(keys&Keys.Alt)==0)BeginStroke(point);
+ }
+ void BeginStroke(Point point){
+  draft=new Stroke{tool=mode,color=color,width=width};draft.points.Add(point);
   if(mode==Mark.Sticker){draft.sticker=stickers.Current;draft.page=doc.image.Size;}
   if(mode==Mark.Text){
    entry=new TextBox{BackColor=ink,ForeColor=color==Color.Black?Color.White:color,BorderStyle=BorderStyle.FixedSingle};
@@ -340,6 +399,18 @@ sealed class Markup:Form {
   draft=null;RefreshBar();
  }
  protected override void OnMouseMove(MouseEventArgs e){
+  if(manipulation!=null){
+   var at=Map(e.Location);
+   if(manipulation.Drawing(at,(int)Math.Ceiling(4/scale))){
+    var start=manipulation.start;EndManipulation();selected=-1;
+    if(mode==Mark.Text)Capture=false;
+    BeginStroke(start);
+   }else{
+    preview=manipulation.Preview(at);
+    if(underneath==null&&preview!=manipulation.original)underneath=doc.Compose(manipulation.index);
+    Invalidate(canvas);return;
+   }
+  }
   Cursor=canvas.Contains(e.Location)?(mode==Mark.Text?Cursors.IBeam:Cursors.Cross):Cursors.Default;
   if(draft==null||entry!=null)return;
   var pts=draft.points;Point p=Map(e.Location);
@@ -348,6 +419,13 @@ sealed class Markup:Form {
   Invalidate(canvas);
  }
  protected override void OnMouseUp(MouseEventArgs e){
+  if(manipulation!=null&&e.Button==MouseButtons.Left){
+   OnMouseMove(e);
+   if(manipulation!=null){
+    doc.Change(manipulation.index,preview);selected=doc.Items.Count-1;
+    EndManipulation();Capture=false;RefreshBar();return;
+   }
+  }
   if(draft==null||entry!=null||e.Button!=MouseButtons.Left)return;
   OnMouseMove(e);var s=draft;draft=null;Capture=false;
   var r=s.Bounds;
@@ -356,12 +434,22 @@ sealed class Markup:Form {
  }
  protected override void OnMouseCaptureChanged(EventArgs e){
   base.OnMouseCaptureChanged(e);
+  if(!Capture&&manipulation!=null){EndManipulation();Invalidate();}
   if(!Capture&&draft!=null&&entry==null){draft=null;Invalidate();}
  }
  void History(bool forward){
+  selected=-1;
   if(forward)doc.Redo();else doc.Undo();Fit();RefreshBar();
  }
  protected override bool ProcessCmdKey(ref Message msg,Keys key){
+  if(manipulation!=null){
+   if(key==Keys.Escape){EndManipulation();Capture=false;Invalidate();}
+   return true;
+  }
+  if(entry==null&&draft==null&&selected>=0&&(key==Keys.Delete||key==Keys.Escape)){
+   if(key==Keys.Delete)doc.Change(selected,null);
+   selected=-1;RefreshBar();return true;
+  }
   if(key==Keys.Escape){
    if(draft==null)Close();
    else{if(entry!=null)entry.Dispose();entry=null;draft=null;Capture=false;Invalidate();}
@@ -385,5 +473,5 @@ sealed class Markup:Form {
    e.Cancel=MessageBox.Show(this,"Discard your edits? The original screenshot will stay saved.","cptr",MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes;
   base.OnFormClosing(e);
  }
- protected override void Dispose(bool disposing){if(disposing){stickers.Dispose();choices.Dispose();tips.Dispose();if(entryFont!=null)entryFont.Dispose();if(doc!=null)doc.Dispose();}base.Dispose(disposing);}
+ protected override void Dispose(bool disposing){if(disposing){EndManipulation();stickers.Dispose();choices.Dispose();tips.Dispose();if(entryFont!=null)entryFont.Dispose();if(doc!=null)doc.Dispose();}base.Dispose(disposing);}
 }
