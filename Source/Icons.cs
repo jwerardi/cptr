@@ -52,10 +52,11 @@ static class Icons {
     case "Done":Line(g,p,2,10,8,16,18,4);break;
     case "Play":g.FillPolygon(b,new[]{new Point(4,2),new Point(18,10),new Point(4,18)});break;
     case "Pause":g.FillRectangle(b,4,3,4,14);g.FillRectangle(b,12,3,4,14);break;
-    case "Set in":case "Set out":
-     if(key=="Set out"){g.TranslateTransform(20,0);g.ScaleTransform(-1,1);}
+    case "Cut selection":g.DrawEllipse(p,2,2,6,6);g.DrawEllipse(p,2,12,6,6);Line(g,p,7,7,18,16);Line(g,p,7,13,18,4);break;
+    case "Set in":case "Set out":case "Trim start":case "Trim end":
+     if(key=="Set out"||key=="Trim end"){g.TranslateTransform(20,0);g.ScaleTransform(-1,1);}
      Line(g,p,8,2,4,2,4,18,8,18);Line(g,p,12,6,8,10,12,14);Line(g,p,9,10,18,10);break;
-    case "Reset trim":case "Restore defaults":g.DrawArc(p,3,3,14,14,222,303);Line(g,p,3,2,3,7,8,7);break;
+    case "Reset crop":case "Reset trim":case "Restore defaults":g.DrawArc(p,3,3,14,14,222,303);Line(g,p,3,2,3,7,8,7);break;
     case "Match longest":g.DrawRectangle(p,2,4,16,4);g.DrawRectangle(p,2,12,16,4);break;
     case "Export MP4":Line(g,p,2,12,2,17,18,17,18,12);Line(g,p,10,13,10,2,5,7);Line(g,p,10,2,15,7);break;
     case "+":case "−":g.DrawEllipse(p,2,2,12,12);Line(g,p,13,13,18,18);Line(g,p,5,8,11,8);if(key=="+")Line(g,p,8,5,8,11);break;

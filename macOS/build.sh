@@ -9,6 +9,7 @@ stage="$(mktemp -d "$PWD/build/stage.XXXXXX")"
 app="$stage/cptr.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 plutil -lint Info.plist
+plutil -lint cptr.entitlements
 cp ../LICENSE "$app/Contents/Resources/LICENSE"
 cp cptr.icns "$app/Contents/Resources/"
 cp -R ../Stickers "$app/Contents/Resources/"
@@ -22,10 +23,10 @@ exe="$app/Contents/MacOS/cptr"
 xcrun lipo -create "$stage/arm64" "$stage/x86_64" -output "$exe"
 xcrun lipo "$exe" -verify_arch arm64 x86_64
 if [[ -n "${SIGN_IDENTITY:-}" ]]; then
-  codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$app"
+  codesign --force --options runtime --entitlements cptr.entitlements --timestamp --sign "$SIGN_IDENTITY" "$app"
 else
   echo 'Ad hoc preview. Apple Developer ID signing and notarization are off.' >&2
-  codesign --force --sign - "$app"
+  codesign --force --entitlements cptr.entitlements --sign - "$app"
 fi
 codesign --verify --strict --deep "$app"
 if [[ -n "${NOTARY_PROFILE:-}" ]]; then

@@ -54,6 +54,35 @@ class StudioTests {
   var msg=Message.Create(f.Handle,0x100,(IntPtr)(int)key,(IntPtr)(repeat?1<<30:0));
   return key==Keys.D?f.PreProcessMessage(ref msg):(bool)Invoke(f,"ProcessCmdKey",msg,key);
  }
+ static void ClipChecks(VideoEditor editor,string folder){
+  Func<string,object> read=k=>typeof(VideoEditor).GetField(k,Private).GetValue(editor);
+  Func<Cut> current=()=>(Cut)read("cut");
+  Func<double,int> at=t=>(int)Invoke(editor,"At",t);
+  Action<string,Point> mouse=(name,p)=>Invoke(editor,name,new MouseEventArgs(MouseButtons.Left,1,p.X,p.Y,0));
+  Action<Point,Point> drag=(a,b)=>{
+   mouse("OnMouseDown",a);mouse("OnMouseMove",b);mouse("OnMouseUp",b);
+  };
+  Action<string> click=title=>editor.Controls.OfType<Button>().Single(b=>b.Text==title).PerformClick();
+  Theme.Current=Theme.Find("Windows XP Dark");editor.ApplyTheme();
+  click("Crop");
+  var r=(Rectangle)read("canvas");
+  drag(new Point(r.Left+r.Width/4,r.Top+r.Height/4),new Point(r.Right-r.Width/4,r.Bottom-r.Height/4));
+  Check(Math.Abs(current().crop.Width-640)<10&&current().cues.Count==0,"video crop");
+  int y=(int)typeof(VideoEditor).GetProperty("Y",Private).GetValue(editor,null)+(int)Invoke(editor,"U",84);
+  drag(new Point(at(0),y),new Point(at(2),y));
+  drag(new Point(at(32),y),new Point(at(30),y));
+  Check(Math.Abs(current().Length-28)<.1,"trim handles");
+  drag(new Point(at(18),y),new Point(at(10),y));
+  Check(((Button)read("cutSelection")).Enabled,"reverse selection");
+  Draw(editor,Path.Combine(folder,"video-selection.png"));
+  click("Cut selection");
+  Check(Math.Abs(current().Length-20)<.1&&Math.Abs(current().Next(12)-18)<.1,"cut and skip");
+  Press(editor,Keys.Control|Keys.Z);Check(Math.Abs(current().Length-28)<.1,"undo cut");
+  Press(editor,Keys.Control|Keys.Y);Check(Math.Abs(current().Length-20)<.1,"redo cut");
+  click("Reset trim");Check(current().Length==32&&!current().crop.IsEmpty,"reset trim only");
+  click("Reset crop");Check(current().crop.IsEmpty,"reset crop");
+  Console.WriteLine("Crop, handles, reverse selection, splice, undo, redo and resets passed");
+ }
  static void DeleteChecks(Markup photo,VideoEditor video){
   var doc=(CanvasHistory)typeof(Markup).GetField("doc",Private).GetValue(photo);
   var selected=typeof(Markup).GetField("selected",Private);
@@ -127,6 +156,7 @@ class StudioTests {
       image.Save(Path.Combine(args[1],"live"+window.GetType().Name+".png"));
      }
     }
+    if(window==movie)ClipChecks(movie,args[1]);
     window.Hide();
    }
    DeleteChecks(photo,movie);

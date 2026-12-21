@@ -191,6 +191,29 @@ private struct Ink: NSViewRepresentable {
     }
 }
 
+private struct ClipEdit {
+    var start = 0.0
+    var end: Double
+    var gaps = [Range<Double>]()
+    var crop: CGRect?
+    var kept: [Range<Double>] {
+        var spans = [Range<Double>]()
+        var cursor = start
+        for gap in gaps.sorted(by: { $0.lowerBound < $1.lowerBound }) {
+            if gap.lowerBound >= end { break }
+            if cursor < gap.lowerBound { spans.append(cursor..<gap.lowerBound) }
+            cursor = max(cursor, gap.upperBound)
+        }
+        if cursor < end { spans.append(cursor..<end) }
+        return spans
+    }
+    var length: Double { kept.reduce(0) { $0 + ($1.upperBound - $1.lowerBound) } }
+    func next(_ time: Double) -> Double? {
+        guard let span = kept.first(where: { $0.upperBound > time }) else { return nil }
+        return max(span.lowerBound, time)
+    }
+}
+
 struct Editor: View {
     private let photo: NSImage?
     private let player: AVPlayer?
@@ -199,8 +222,31 @@ struct Editor: View {
     private let tools = ["Pen","Highlight","Arrow","Box","Oval","Text"]
     private let icons = ["pencil","highlighter","arrow.up.right","rectangle","oval","textformat"]
     @State private var marks = [Mark]()
-    @State private var history = [[Mark]]()
-    @State private var undone = [[Mark]]()
+    private struct Snapshot { let marks: [Mark]; let clip: ClipEdit }
+    private var snapshot: Snapshot { Snapshot(marks: marks, clip: clip) }
+    @State private var history = [Snapshot]()
+    @State private var undone = [Snapshot]()
+    @State private var clip: ClipEdit
+    @State private var rangeToCut: Range<Double>?
+    @State private var trimDrag: Int?
+    @State private var cropping = false
+    @State private var cropStart: CGPoint?
+    @State private var cropBox: CGRect?
+    private var visibleFrame: CGRect {
+        if !cropping, let crop = clip.crop { return crop }
+        return CGRect(origin: .zero, size: pixels)
+    }
+    private func restore(_ state: Snapshot) {
+        player?.pause()
+        marks = state.marks
+        clip = state.clip
+        selected = nil
+        trackAnchor = nil
+        rangeToCut = nil
+        cropping = false
+        cropBox = nil
+        notice = ""
+    }
     @State private var manipulation: Manipulation?
     @State private var draft: Mark?
     @State private var tool = 0
@@ -239,12 +285,14 @@ struct Editor: View {
             pixels = CGSize(width: rep.pixelsWide, height: rep.pixelsHigh)
             player = nil
             duration = 1
+            _clip = State(initialValue: ClipEdit(end: 1))
         } else {
             let asset = AVURLAsset(url: url)
             guard let track = asset.tracks(withMediaType: .video).first, asset.duration.seconds.isFinite,
                   asset.duration.seconds > 0 else { throw CocoaError(.fileReadCorruptFile) }
             photo = nil
-            pixels = track.naturalSize
+            pixels = CGRect(origin: .zero, size: track.naturalSize).applying(track.preferredTransform).standardized.size
+            _clip = State(initialValue: ClipEdit(end: asset.duration.seconds))
             player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
             duration = asset.duration.seconds
         }
@@ -253,10 +301,10 @@ struct Editor: View {
         ScrollView(.horizontal) {
             HStack(spacing: 3) {
                 ForEach(tools.indices, id: \.self) { index in
-                    Button { sticker = nil; tool = index } label: { Label(tools[index], systemImage: icons[index]) }
-                        .buttonStyle(StudioButton(theme: theme, selected: sticker == nil && tool == index))
+                    Button { cropping = false; sticker = nil; tool = index } label: { Label(tools[index], systemImage: icons[index]) }
+                        .buttonStyle(StudioButton(theme: theme, selected: !cropping && sticker == nil && tool == index))
                 }
-                Button("Stickers", systemImage: "face.smiling") { player?.pause(); pickerOpen = true }
+                Button("Stickers", systemImage: "face.smiling") { player?.pause(); cropping = false; pickerOpen = true }
                     .buttonStyle(StudioButton(theme: theme, selected: sticker != nil))
                     .popover(isPresented: $pickerOpen) {
                         StickerPicker { image in
@@ -265,6 +313,16 @@ struct Editor: View {
                             notice = "Click to place · Shift-drag a sticker to rotate and scale"
                         }
                     }
+                if player != nil {
+                    Button("Crop", systemImage: "crop") {
+                        player?.pause()
+                        cropping.toggle()
+                        selected = nil
+                        sticker = nil
+                        cropBox = nil
+                        notice = cropping ? "Drag a rectangle to keep. Release to crop the whole clip." : ""
+                    }.buttonStyle(StudioButton(theme: theme, selected: cropping))
+                }
                 ColorPicker("Color", selection: $color, supportsOpacity: false).labelsHidden().disabled(sticker != nil)
                 HStack(spacing: 2) {
                     ForEach([Color.red, .yellow, .mint, .blue, .purple, .white, .black], id: \.self) { swatch in
@@ -287,14 +345,19 @@ struct Editor: View {
                     openFile()
                 }.keyboardShortcut("o").disabled(busy)
                 Button("Undo", systemImage: "arrow.uturn.backward") {
-                    if let state = history.popLast() { undone.append(marks); marks = state; selected = nil; trackAnchor = nil }
+                    if let state = history.popLast() { undone.append(snapshot); restore(state) }
                 }.disabled(history.isEmpty).keyboardShortcut("z")
                 Button("Redo", systemImage: "arrow.uturn.forward") {
-                    if let state = undone.popLast() { history.append(marks); marks = state; selected = nil; trackAnchor = nil }
+                    if let state = undone.popLast() { history.append(snapshot); restore(state) }
                 }.disabled(undone.isEmpty).keyboardShortcut("z", modifiers: [.command,.shift])
                 Button("Delete", systemImage: "trash", action: removeSelection)
                     .disabled(!canDelete).help("Delete selection · Delete or D twice")
                 Spacer()
+                if clip.crop != nil {
+                    Button("Reset crop", systemImage: "arrow.counterclockwise") {
+                        remember(); clip.crop = nil; cropping = false; notice = ""
+                    }
+                }
                 Text(notice).lineLimit(2).font(.caption)
                 Button("Copy", systemImage: "doc.on.doc") { save(copyOnly: true) }
                     .keyboardShortcut("c").disabled(busy)
@@ -310,20 +373,32 @@ struct Editor: View {
             commands
             if sticker == nil && tool == 5 { TextField("Annotation", text: $text) }
             GeometryReader { geo in
-                let scale = max(0.001, min(geo.size.width / pixels.width, geo.size.height / pixels.height))
+                let scale = max(0.001, min(geo.size.width / visibleFrame.width, geo.size.height / visibleFrame.height))
                 ZStack {
                     if let photo { Image(nsImage: photo).resizable() }
                     if let player { VideoPlayer(player: player).allowsHitTesting(false) }
                     Ink(marks: visible, pixels: pixels,
                         selected: playing ? nil : (manipulation?.source.id ?? selected),
                         deleteSelection: canDelete ? removeSelection : nil, pointer: pointer)
+                    if cropping, let box = cropBox ?? clip.crop {
+                        Path { path in
+                            path.addRect(CGRect(origin: .zero, size: CGSize(width: pixels.width*scale, height: pixels.height*scale)))
+                            path.addRect(box.applying(CGAffineTransform(scaleX: scale, y: scale)))
+                        }.fill(Color.black.opacity(0.65), style: FillStyle(eoFill: true)).allowsHitTesting(false)
+                        Rectangle().stroke(.white, lineWidth: 1)
+                            .frame(width: box.width*scale, height: box.height*scale)
+                            .position(x: box.midX*scale, y: box.midY*scale).allowsHitTesting(false)
+                    }
                 }.frame(width: pixels.width * scale, height: pixels.height * scale)
+                    .offset(x: -visibleFrame.minX * scale, y: -visibleFrame.minY * scale)
+                    .frame(width: visibleFrame.width * scale, height: visibleFrame.height * scale, alignment: .topLeading)
+                    .clipped().contentShape(Rectangle())
                     .dropDestination(for: URL.self) { urls, point in
                         player?.pause()
                         do {
                             let image = try Stickers.store(urls)
                             sticker = image
-                            let location = CGPoint(x: point.x/scale, y: point.y/scale)
+                            let location = CGPoint(x: visibleFrame.minX + point.x/scale, y: visibleFrame.minY + point.y/scale)
                             let mark = Mark(points: [location], tool: "Sticker", color: .clear, width: 0, text: "",
                                             start: min(time, max(0,duration-0.1)), end: duration, sticker: image, page: pixels)
                             insert(mark)
@@ -356,6 +431,11 @@ struct Editor: View {
                     guard pendingSeek == nil, trackDrag == nil else { return }
                     time = min(duration, max(0, value.seconds))
                     playing = player.rate != 0
+                    if playing {
+                        if let next = clip.next(time) {
+                            if next > time { resume(player, at: next) }
+                        } else { player.pause(); playing = false; time = clip.end }
+                    }
                 }
             }
         }.onDisappear {
@@ -372,7 +452,7 @@ struct Editor: View {
     }
     private var nextOrder: Int { (marks.map { $0.order }.max() ?? 0) + 1 }
     private func remember() {
-        history.append(marks)
+        history.append(snapshot)
         undone.removeAll()
     }
     private func insert(_ item: Mark) {
@@ -403,6 +483,24 @@ struct Editor: View {
     }
     private func pointer(_ raw: CGPoint, flags: NSEvent.ModifierFlags, phase: Int, scale: CGFloat) {
         let point = manipulation?.twist == true ? raw : CGPoint(x: min(pixels.width,max(0,raw.x)), y: min(pixels.height,max(0,raw.y)))
+        if cropping {
+            if phase == 0 { player?.pause(); cropStart = point }
+            guard let start = cropStart else { return }
+            let rect = CGRect(x: start.x, y: start.y, width: point.x-start.x, height: point.y-start.y).standardized.integral
+            cropBox = rect
+            if phase == 2 {
+                cropStart = nil
+                cropBox = nil
+                if rect.width >= 4 && rect.height >= 4 {
+                    remember()
+                    clip.crop = rect
+                    cropping = false
+                    tool = 0
+                    notice = ""
+                }
+            }
+            return
+        }
         if phase == 0 {
             player?.pause()
             playing = false
@@ -554,14 +652,111 @@ struct Editor: View {
             }.frame(height: 18)
         }
     }
+    private func resume(_ player: AVPlayer, at target: Double) {
+        pendingSeek = nil
+        time = target
+        player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        player.play()
+    }
+    private var minimumClip: Double { min(0.08, duration/2) }
+    private func changeTrim(_ p: AVPlayer, _ next: ClipEdit, record: Bool = true) {
+        guard next.length >= minimumClip else { notice = "Keep a little more of the clip."; return }
+        p.pause()
+        if record { remember() }
+        clip = next
+        rangeToCut = nil
+        notice = ""
+    }
+    private func trimGesture(_ p: AVPlayer, _ width: CGFloat, _ value: DragGesture.Value) {
+        guard width > 0 else { return }
+        let x = value.startLocation.x
+        let anchor = min(duration, max(0, Double(x/width)*duration))
+        let t = min(duration, max(0, Double(value.location.x/width)*duration))
+        if trimDrag == nil {
+            let l = abs(x - width * CGFloat(clip.start/duration))
+            let r = abs(x - width * CGFloat(clip.end/duration))
+            trimDrag = min(l,r) <= 9 ? (l < r ? 1 : 2) : 0
+            if trimDrag != 0 { remember() }
+            selected = nil
+            rangeToCut = nil
+        }
+        var next = clip
+        if trimDrag == 1 {
+            next.start = min(t, next.end - minimumClip)
+            changeTrim(p, next, record: false)
+        } else if trimDrag == 2 {
+            next.end = max(t, next.start + minimumClip)
+            changeTrim(p, next, record: false)
+        } else {
+            let a = max(clip.start, min(anchor,t))
+            let b = min(clip.end, max(anchor,t))
+            rangeToCut = b-a >= minimumClip ? a..<b : nil
+        }
+        scrub(p, to: t)
+    }
+    private func trimBar(_ p: AVPlayer) -> some View {
+        VStack(spacing: 4) {
+            HStack {
+                Button("Trim start", systemImage: "arrow.right.to.line") {
+                    var next = clip
+                    next.start = min(time, next.end - minimumClip)
+                    changeTrim(p, next)
+                }
+                Button("Trim end", systemImage: "arrow.left.to.line") {
+                    var next = clip
+                    next.end = max(time, next.start + minimumClip)
+                    changeTrim(p, next)
+                }
+                Button("Cut selection", systemImage: "scissors") {
+                    guard let rangeToCut else { return }
+                    var next = clip
+                    next.gaps.append(rangeToCut)
+                    guard next.length < clip.length && next.length >= minimumClip else {
+                        notice = "Select part of the remaining clip."
+                        return
+                    }
+                    changeTrim(p, next)
+                    scrub(p, to: next.next(rangeToCut.lowerBound) ?? max(0,(next.kept.last?.upperBound ?? 0)-0.04))
+                }.disabled(rangeToCut == nil)
+                Button("Reset trim", systemImage: "arrow.counterclockwise") {
+                    changeTrim(p, ClipEdit(end: duration, crop: clip.crop))
+                }
+                Spacer()
+                Text(String(format: "Output %.2f s", clip.length)).monospacedDigit()
+            }.buttonStyle(StudioButton(theme: theme))
+            HStack {
+                Text("Trim").frame(width: 125, alignment: .leading)
+                GeometryReader { geo in
+                    let factor = geo.size.width / CGFloat(duration)
+                    ZStack(alignment: .leading) {
+                        Rectangle().fill(Color.secondary.opacity(0.20))
+                        ForEach(clip.kept, id: \.lowerBound) { span in
+                            Rectangle().fill(theme.accent)
+                                .frame(width: CGFloat(span.upperBound-span.lowerBound)*factor)
+                                .offset(x: CGFloat(span.lowerBound)*factor)
+                        }
+                        if let rangeToCut {
+                            Rectangle().fill(.red).frame(width: CGFloat(rangeToCut.upperBound-rangeToCut.lowerBound)*factor)
+                                .offset(x: CGFloat(rangeToCut.lowerBound)*factor)
+                        }
+                        Rectangle().fill(Color.primary).frame(width: 4).offset(x: CGFloat(clip.start)*factor)
+                        Rectangle().fill(Color.primary).frame(width: 4).offset(x: CGFloat(clip.end)*factor-4)
+                        Rectangle().fill(Color.primary).frame(width: 2).offset(x: CGFloat(time)*factor-1)
+                    }.contentShape(Rectangle())
+                    .gesture(DragGesture(minimumDistance: 0).onChanged { value in
+                        trimGesture(p, geo.size.width, value)
+                    }.onEnded { _ in trimDrag = nil })
+                }.frame(height: 22)
+            }
+            Text(rangeToCut == nil ? "Drag the ends to shorten. Drag across the middle, then Cut selection." : "Cut selection removes the red section. Click the trim row to cancel.").font(.caption)
+        }
+    }
     private func timing(_ p: AVPlayer) -> some View {
         VStack {
             HStack {
                 Button(playing ? "Pause" : "Play", systemImage: playing ? "pause.fill" : "play.fill") {
                     if playing { p.pause() } else {
-                        pendingSeek = nil
-                        if time >= duration - 0.03 { p.seek(to: .zero) }
-                        p.play()
+                        resume(p, at: clip.next(time) ?? clip.kept.first?.lowerBound ?? 0)
                     }
                 }
                 Slider(value: SwiftUI.Binding(get: { time }, set: { value in
@@ -569,6 +764,7 @@ struct Editor: View {
                 }), in: 0...duration)
                 Text(String(format: "%.2f / %.2f s", time, duration)).monospacedDigit()
             }
+            trimBar(p)
             if !marks.isEmpty {
                 ScrollView(.vertical) {
                     VStack(spacing: 4) {
@@ -613,18 +809,40 @@ struct Editor: View {
                 done(file)
                 return
             }
-            guard let asset = player?.currentItem?.asset,
-                  let export = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetHighestQuality)
+            guard let source = player?.currentItem?.asset else { throw CocoaError(.fileReadUnknown) }
+            let asset = AVMutableComposition()
+            var offsets = [(Double, Double)]()
+            for span in clip.kept {
+                let from = CMTime(seconds: span.lowerBound, preferredTimescale: 60000)
+                let to = CMTimeMinimum(source.duration, CMTime(seconds: span.upperBound, preferredTimescale: 60000))
+                let destination = asset.duration
+                try asset.insertTimeRange(CMTimeRange(start: from, end: to), of: source, at: destination)
+                offsets.append((destination.seconds, from.seconds - destination.seconds))
+            }
+            if let original = source.tracks(withMediaType: .video).first {
+                asset.tracks(withMediaType: .video).first?.preferredTransform = original.preferredTransform
+            }
+            let mapping = offsets
+            let crop = clip.crop.map { CGRect(x: $0.minX, y: pixels.height-$0.maxY, width: $0.width, height: $0.height) }
+            guard let export = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetHighestQuality)
             else { throw CocoaError(.fileWriteUnknown) }
             let overlays = try ordered.map { mark -> (Double,Double,CIImage) in
                 return (mark.start, mark.end, try mark.layer(in: pixels))
             }
-            export.videoComposition = AVVideoComposition(asset: asset, applyingCIFiltersWithHandler: { request in
+            let composition = AVMutableVideoComposition(asset: asset, applyingCIFiltersWithHandler: { request in
                 var frame = request.sourceImage
-                let t = request.compositionTime.seconds
-                for (start,end,ink) in overlays where t >= start && t <= end { frame = ink.composited(over: frame) }
+                let outputTime = request.compositionTime.seconds
+                let t = outputTime + (mapping.last(where: { $0.0 <= outputTime })?.1 ?? 0)
+                for (start,end,ink) in overlays where t >= start && t < end { frame = ink.composited(over: frame) }
+                if let crop {
+                    frame = frame.cropped(to: crop).transformed(by: CGAffineTransform(translationX: -crop.minX, y: -crop.minY))
+                }
                 request.finish(with: frame, context: nil)
             })
+            if let crop {
+                composition.renderSize = CGSize(width: ceil(crop.width/2)*2, height: ceil(crop.height/2)*2)
+            }
+            export.videoComposition = composition
             let file = try copyOnly ? Files.temporaryMovie() : Files.next("mp4", edited: true)
             export.outputURL = file
             export.outputFileType = .mp4

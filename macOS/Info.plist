@@ -11,6 +11,7 @@
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>
+<key>NSMicrophoneUsageDescription</key><string>Include your voice in screen recordings when you turn on the microphone.</string>
 <key>NSScreenCaptureUsageDescription</key><string>cptr needs access to capture the screen or region you select.</string>
 <key>NSDocumentsFolderUsageDescription</key><string>Save your screenshots and recordings in Documents.</string>
 </dict></plist>

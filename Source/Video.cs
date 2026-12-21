@@ -17,12 +17,37 @@ sealed class Cue {
  public double start,end;
  public Cue Clone(){return (Cue)MemberwiseClone();}
 }
+struct Interval {
+ public readonly double start,end;
+ public Interval(double a,double b){start=a;end=b;}
+ public double Length{get{return end-start;}}
+}
 sealed class Cut {
+ public Rectangle crop;
+ public List<Interval> removed=new List<Interval>();
+ // All coordinates remain in source time, even across overlapping cuts.
+ public IEnumerable<Interval> Kept(){
+  double at=left;
+  foreach(var gap in removed){
+   if(gap.start>=right)break;
+   if(gap.start>at)yield return new Interval(at,gap.start);
+   at=Math.Max(at,gap.end);
+  }
+  if(at<right)yield return new Interval(at,right);
+ }
+ public double Length{get{return Kept().Sum(r=>r.Length);}}
+ public double Next(double at){
+  foreach(var r in Kept())if(at<r.end)return Math.Max(at,r.start);
+  return right;
+ }
+ public void Exclude(Interval range){
+  removed.Add(range);removed.Sort((a,b)=>a.start.CompareTo(b.start));
+ }
  public double left,right;
  public List<Cue> cues=new List<Cue>();
  public IEnumerable<Cue> Ordered{get{return cues.OrderBy(c=>c.order);}}
  public long NextOrder{get{return cues.Count==0?0:cues.Max(c=>c.order)+1;}}
- public Cut Clone(){return new Cut{left=left,right=right,cues=cues.Select(c=>c.Clone()).ToList()};}
+ public Cut Clone(){return new Cut{left=left,right=right,crop=crop,removed=new List<Interval>(removed),cues=cues.Select(c=>c.Clone()).ToList()};}
 }
 sealed class Movie {
  public string file;
@@ -59,6 +84,20 @@ sealed class Movie {
    if(p.ExitCode!=0)throw new IOException(errors.Result.Length>0?errors.Result.Substring(0,Math.Min(600,errors.Result.Length)):"Unable to process this video.");
    return output;
   }
+ }
+ public static void AttachVoice(string path,string sound,double offset){
+  string joined=Path.Combine(Path.GetDirectoryName(path),".cptr-"+Guid.NewGuid().ToString("N")+".mp4");
+  try{
+   Run(Info("ffmpeg","-v error -nostdin -n -i "+Q(path)+" -itsoffset "+N(offset)+" -i "+Q(sound)+
+    " -map 0:v:0 -map 1:a:0 -c copy "+Q(joined)));
+   if(!HasAudio(joined))throw new IOException("No microphone audio in the combined recording.");
+   File.Replace(joined,path,null);
+  }finally{
+   try{File.Delete(joined);}catch(IOException){}catch(UnauthorizedAccessException){}
+  }
+ }
+ public static bool HasAudio(string path){
+  return !string.IsNullOrWhiteSpace(Run(Info("ffprobe","-v error -select_streams a:0 -read_intervals %+#1 -show_entries packet=stream_index -of csv=p=0 "+Q(path))));
  }
  public static Movie Open(string path){
   var m=new Movie{file=Path.GetFullPath(path)};
@@ -132,9 +171,38 @@ sealed class Movie {
      graph.Append(prev+"["+(++input)+":v]overlay=format=yuv444:"+on+next+";");
     }
    }
-   graph.Append("[v"+index+"]pad=ceil(iw/2)*2:ceil(ih/2)*2,format=yuv420p[out]");
+   graph.Append("[v"+index+"]");
+   var region=cut.crop;
+   if(!region.IsEmpty)graph.Append("crop="+region.Width+":"+region.Height+":"+region.X+":"+region.Y+",");
+   string audioMap="0:a:0?";
+   if(cut.removed.Count>0){
+    // Apply timed marks in source time, then close gaps without changing frame cadence.
+    var spans=cut.Kept().ToArray();
+    if(spans.Length==0)throw new IOException("Keep a section of the video before exporting.");
+    string keep=string.Join("+",spans.Select(s=>"gte(t,"+N(s.start-cut.left)+")*lt(t,"+N(s.end-cut.left)+")"));
+    double last=cut.left;
+    graph.Append("select='"+keep+"',setpts='PTS");
+    foreach(var span in spans){
+     if(span.start>last)graph.Append("-gte(T,"+N(span.start-cut.left)+")*"+N(span.start-last)+"/TB");
+     last=span.end;
+    }
+    graph.Append("',");
+    if(HasAudio(file)){
+     audioMap="[sound]";
+     graph.Append("null[joined];[0:a:0]aresample=async=1:first_pts=0,apad=whole_dur="+N(cut.right-cut.left)+",asplit="+spans.Length);
+     for(int i=0;i<spans.Length;i++)graph.Append("[a"+i+"]");
+     for(int i=0;i<spans.Length;i++){
+      var s=spans[i];
+      graph.Append(";[a"+i+"]atrim=start="+N(s.start-cut.left)+":end="+N(s.end-cut.left)+",asetpts=PTS-STARTPTS[part"+i+"]");
+     }
+     graph.Append(";");
+     for(int i=0;i<spans.Length;i++)graph.Append("[part"+i+"]");
+     graph.Append("concat=n="+spans.Length+":v=0:a=1[sound];[joined]");
+    }
+   }
+   graph.Append("pad=ceil(iw/2)*2:ceil(ih/2)*2,format=yuv420p[out]");
    string script=Path.Combine(tmp.FullName,"render.txt");File.WriteAllText(script,graph.ToString());
-   string args=inputs+" -filter_complex_threads 3 -/filter_complex "+Q(script)+" -map [out] -map 0:a:0? -c:a aac -b:a 192k -movflags +faststart -t "+N(cut.right-cut.left);
+   string args=inputs+" -filter_complex_threads 3 -/filter_complex "+Q(script)+" -map [out] -map "+audioMap+" -c:a aac -aac_coder fast -b:a 192k -movflags +faststart -t "+N(cut.Length);
    bool encoded=false;
    if(gpu)try{
     if(Cptr.Encoder()=="h264_nvenc"){Run(Info("ffmpeg",args+" -c:v h264_nvenc -preset p4 -cq 19 "+Q(partial)));encoded=true;}
@@ -169,7 +237,25 @@ sealed class VideoEditor:StudioWindow {
  }
  readonly List<Button> modes=new List<Button>();
  readonly StickerLibrary stickers=new StickerLibrary();
- const int StickerMode=8; // Video has no Crop button.
+ const int StickerMode=(int)Mark.Sticker,CropMode=(int)Mark.Crop;
+ Button cutSelection,fullFrame;
+ Interval selection;
+ Rectangle canvas;
+ bool HasSelection{get{return selection.Length>=MinLen;}}
+ void ChangeTrim(double a,double b,bool reset=false){
+  var next=cut.Clone();next.left=a;next.right=b;
+  if(reset)next.removed.Clear();
+  if(next.Length<MinLen){status="Keep a little more of the clip.";Invalidate();return;}
+  SaveState();cut=next;selection=default(Interval);RefreshUi();
+ }
+ void CutSelection(){
+  if(!HasSelection)return;
+  var next=cut.Clone();next.Exclude(selection);
+  if(next.Length<MinLen||next.Length>=cut.Length){status="Select part of the remaining clip.";Invalidate();return;}
+  SaveState();cut=next;
+  double target=cut.Next(selection.start);
+  selection=default(Interval);Jump(target<cut.right?target:cut.Kept().Last().end-.04);RefreshUi();
+ }
  Button play,export,copy,size,back,forward,delete,swatch;
  readonly List<Button> controls=new List<Button>();
  int width=4,selected=-1,firstRow,drag=-1;
@@ -287,13 +373,14 @@ sealed class VideoEditor:StudioWindow {
    modes.Add(Btn(((Mark)i).ToString(),left,12,widths[i],()=>Choose(index)));
    left+=widths[i]+3;
   }
+  modes.Add(Btn("Crop",left,12,68,()=>Choose(CropMode)));
   modes.Add(Btn("Stickers",left,12,widths[8],()=>{if(stickers.Pick(this))Choose(StickerMode);}));
   StickerLibrary.Drops(this,(files,at)=>{
    if(busy)return;
    Stop();CommitText();
    if(draft!=null||!stickers.Import(this,files))return;
    Choose(StickerMode);
-   if(view.Contains(at)&&frame!=null){
+   if(canvas.Contains(at)&&frame!=null){
     draft=new Stroke{tool=Mark.Sticker,sticker=stickers.Current,page=new Size(movie.w,movie.h)};
     draft.points.Add(Map(at));Add();
    }
@@ -329,10 +416,12 @@ sealed class VideoEditor:StudioWindow {
   open=Btn("Open…",0,0,78,()=>openFile(this),false);
   open.Enabled=openFile!=null;
   open.AccessibleDescription="Open an image or video (Ctrl+O)";
+  fullFrame=Btn("Reset crop",0,0,112,()=>{SaveState();cut.crop=Rectangle.Empty;Choose(0);RefreshUi();});
   play=Btn("Play",-1,0,86,Toggle);
-  Btn("Set in",-1,0,77,()=>{SaveState();cut.left=Math.Min(time,cut.right-MinLen);RefreshUi();});
-  Btn("Set out",-1,0,77,()=>{SaveState();cut.right=Math.Max(time,cut.left+MinLen);RefreshUi();});
-  Btn("Reset trim",-1,0,100,()=>{SaveState();cut.left=0;cut.right=movie.duration;RefreshUi();});
+  Btn("Trim start",-1,0,105,()=>ChangeTrim(Math.Min(time,cut.right-MinLen),cut.right));
+  Btn("Trim end",-1,0,99,()=>ChangeTrim(cut.left,Math.Max(time,cut.left+MinLen)));
+  cutSelection=Btn("Cut selection",-1,0,129,CutSelection);
+  Btn("Reset trim",-1,0,106,()=>ChangeTrim(0,movie.duration,true));
   copy=Btn("Copy",0,0,84,()=>Export(true));
   copy.AccessibleDescription="Copy edited MP4 without saving to captures (Ctrl+C)";
   export=Btn("Export MP4",0,0,144,()=>Export());export.BackColor=mint;export.ForeColor=ink;
@@ -370,23 +459,29 @@ sealed class VideoEditor:StudioWindow {
   zoomIn.Bounds=new Rectangle(U(45),ScrollY-U(3),U(34),U(26));
   fit.Bounds=new Rectangle(U(83),ScrollY-U(3),U(44),U(26));
   SyncRows();
-  double factor=Math.Min((ClientSize.Width-U(32))/(double)movie.w,Math.Max(1,Y-barBottom-U(32))/(double)movie.h);
-  int w=Math.Max(1,(int)(movie.w*factor)),h=Math.Max(1,(int)(movie.h*factor));
-  view=new Rectangle((ClientSize.Width-w)/2,barBottom+U(4)+(Y-barBottom-U(32)-h)/2,w,h);Invalidate();
+  fullFrame.Location=new Point(delete.Right+U(10),delete.Top);fullFrame.Height=delete.Height;
+  var area=mode==CropMode||cut.crop.IsEmpty?new Rectangle(0,0,movie.w,movie.h):cut.crop;
+  double factor=Math.Min((ClientSize.Width-U(32))/(double)area.Width,Math.Max(1,Y-barBottom-U(32))/(double)area.Height);
+  int w=Math.Max(1,(int)(area.Width*factor)),h=Math.Max(1,(int)(area.Height*factor));
+  canvas=new Rectangle((ClientSize.Width-w)/2,barBottom+U(4)+(Y-barBottom-U(32)-h)/2,w,h);
+  view=new Rectangle(canvas.X-(int)(area.Left*factor),canvas.Y-(int)(area.Top*factor),(int)(movie.w*factor),(int)(movie.h*factor));Invalidate();
  }
  void Choose(int i){
+  bool layout=mode==CropMode||i==CropMode;
   mode=i;
-  size.Enabled=swatch.Enabled=mode!=StickerMode;
+  if(layout){SelectRow(-1,false);LayoutVideo();}
+  size.Enabled=swatch.Enabled=mode!=StickerMode&&mode!=CropMode;
   for(int j=0;j<modes.Count;j++)Theme.Current.StyleButton(modes[j],i==j);
   if(mode==1)color=EditorBar.Palette[1];UpdateColor();Invalidate();
  }
  void SaveState(){undo.Push(cut.Clone());redo.Clear();dirty=true;status="";}
  void History(Stack<Cut> from,Stack<Cut> to){
-  if(from.Count==0)return;to.Push(cut);cut=from.Pop();dirty=true;status="";SelectRow(-1,false);
+  if(from.Count==0)return;Stop();selection=default(Interval);to.Push(cut);cut=from.Pop();LayoutVideo();dirty=true;status="";SelectRow(-1,false);
  }
  void Remove(){if(selected<0)return;SaveState();cut.cues.RemoveRange(Low,High-Low+1);SelectRow(-1,false);}
  void RefreshUi(){
-  size.Enabled=swatch.Enabled=mode!=StickerMode;
+  size.Enabled=swatch.Enabled=mode!=StickerMode&&mode!=CropMode;
+  fullFrame.Visible=!cut.crop.IsEmpty;cutSelection.Enabled=HasSelection;
   UpdateColor();SyncRows();match.Enabled=High>Low;
   back.Enabled=undo.Count>0;forward.Enabled=redo.Count>0;delete.Enabled=selected>=0;Invalidate();
  }
@@ -396,7 +491,8 @@ sealed class VideoEditor:StudioWindow {
  }
  void Toggle(){
   if(playing){Stop();Invalidate();return;}
-  if(time>=cut.right-.02||time<cut.left)time=cut.left;
+  time=cut.Next(time);
+  if(time>=cut.right-.02)time=cut.Next(cut.left);
   Decode(true);
  }
  void Jump(double t){
@@ -426,6 +522,14 @@ sealed class VideoEditor:StudioWindow {
     int delay=(int)(offset*1000-clock.ElapsedMilliseconds);
     if(delay>0)await Task.Delay(delay);
     if(reader!=p||run&&start+offset>=cut.right){next.Dispose();break;}
+    if(run&&cut.removed.Count>0){
+     double target=cut.Next(start+offset);
+     if(target>start+offset){
+      next.Dispose();time=target;
+      if(target<cut.right){Decode(true);return;}
+      break;
+     }
+    }
     if(frame!=null)frame.Dispose();frame=next;if(run){time=start+offset;Follow();}status="";Invalidate();
     if(!run)break;
    }
@@ -488,21 +592,44 @@ sealed class VideoEditor:StudioWindow {
     art.Apply(ref composed);
 
    }
+   var clip=g.Save();g.SetClip(canvas);
    g.DrawImage(composed??frame,view);if(composed!=null)composed.Dispose();
    if(!filter||draft!=null&&text==null||preview!=null||selected>=0){
-    var state=g.Save();g.SetClip(view);g.TranslateTransform(view.X,view.Y);g.ScaleTransform((float)view.Width/movie.w,(float)view.Height/movie.h);
+    var state=g.Save();g.SetClip(canvas);g.TranslateTransform(view.X,view.Y);g.ScaleTransform((float)view.Width/movie.w,(float)view.Height/movie.h);
     if(!filter)foreach(var art in visible)art.Draw(g);
-    if(draft!=null&&text==null)draft.Draw(g);
+    if(draft!=null&&text==null&&mode!=CropMode)draft.Draw(g);
     if(preview!=null)preview.Selection(g,ViewScale,mint);
     else if(selected>=0&&!playing&&draft==null&&Low==High&&VisibleNow(cut.cues[selected]))
      cut.cues[selected].art.Selection(g,ViewScale,mint);
     g.Restore(state);
    }
+   g.Restore(clip);
+   if(mode==CropMode){
+    var box=draft==null?cut.crop:draft.Bounds;
+    if(!box.IsEmpty){
+     var rect=Rectangle.Round(new RectangleF(view.X+box.X*ViewScale,view.Y+box.Y*ViewScale,box.Width*ViewScale,box.Height*ViewScale));
+     var shade=g.Save();g.ExcludeClip(rect);Fill(g,Color.FromArgb(165,Color.Black),view.X,view.Y,view.Width,view.Height);g.Restore(shade);
+     g.DrawRectangle(Pens.White,rect);
+    }
+   }
   }
-  LabelAt(g,Clock(time)+" / "+Clock(movie.duration)+"   ·   Trim "+Clock(cut.right-cut.left)+"   ·   Muted preview",U(387),Y+U(14),match.Left-U(391),Theme.Current.Text);
+  int info=controls.Last().Right+U(10);
+  LabelAt(g,Clock(time)+"  ·  "+(HasSelection?"Cut "+Clock(selection.Length):"Output "+Clock(cut.Length)),info,Y+U(14),match.Left-info,Theme.Current.Text);
   LabelAt(g,"Seek",U(14),Y+U(50),X,Theme.Current.Muted);
   Fill(g,panel,X,Y+U(59),Span,U(4));Fill(g,mint,X,Y+U(59),(int)Limit(At(time)-X,0,Span),U(4));
   Track(g,"Trim",cut.left,cut.right,Y+U(74),Theme.Current.Trim,false);
+  if(!HasSelection&&cut.removed.Count==0&&Math.Min(X+Span,At(cut.right))-Math.Max(X,At(cut.left))>U(350)){
+   int center=(Math.Min(X+Span,At(cut.right))+Math.Max(X,At(cut.left)))/2;
+   TextRenderer.DrawText(g,"Drag here to select a section to cut",Font,new Rectangle(center-U(155),Y+U(74),U(310),U(21)),
+    theme.Trim.GetBrightness()>.56?Color.Black:Color.White,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine);
+  }
+  foreach(var gap in cut.removed)ShadeRange(g,gap,Color.FromArgb(205,15,15,20));
+  if(HasSelection)ShadeRange(g,selection,Color.Crimson);
+  foreach(int edge in new[]{At(cut.left),At(cut.right)}){
+   if(edge<X||edge>X+Span)continue;
+   Fill(g,theme.Text,edge-U(5),Y+U(73),U(10),U(23));
+   Fill(g,theme.Surface,edge-U(1),Y+U(78),U(2),U(13));
+  }
   for(int i=firstRow;i<Math.Min(firstRow+Rows,cut.cues.Count);i++){
    var c=cut.cues[i];int y=Y+U(100)+(i-firstRow)*RowHeight;
    if(Chosen(i))Fill(g,mint,U(6),y,X-U(10),U(21));
@@ -513,14 +640,20 @@ sealed class VideoEditor:StudioWindow {
    Fill(g,Color.FromArgb(132,needle.GetBrightness()<.5?Color.White:Color.Black),At(time)-U(2),Y+U(53),U(4),ScrollY-Y-U(60));
    Fill(g,needle,At(time)-U(1),Y+U(53),U(2),ScrollY-Y-U(60));using(var brush=new SolidBrush(needle))g.FillEllipse(brush,At(time)-U(5),Y+U(56),U(10),U(10));
   }
-  string hint="Ctrl + wheel to zoom   ·   Shift + wheel to scroll in time   ·   Drag the divider to show more tracks   ·   Space plays";
+  string hint="Trim   ·   Drag either edge to shorten   ·   Drag across the middle, then Cut selection   ·   Space plays a muted preview";
   if(selected>=0)hint="Shift-click to select a range   ·   Ctrl+A selects all   ·   "+Clock(cut.cues[selected].start)+" – "+Clock(cut.cues[selected].end);
   if(High>Low)hint=(High-Low+1)+" selected   ·   Tracks "+(Low+1)+"–"+(High+1)+"   ·   Longest "+Clock(Longest(cut))+"   ·   Drag edges for equal lengths   ·   Esc clears";
   if(mode==StickerMode&&High<=Low)hint="Stickers   ·   Click to place   ·   Shift-drag to rotate and scale   ·   S to choose another";
   if(preview!=null||selected>=0&&Low==High)hint="Drag to move   ·   Ctrl-drag to resize   ·   Alt-click behind   ·   Shift-click tracks to select a range";
   var active=preview??(selected>=0&&Low==High?cut.cues[selected].art:null);
   if(active!=null&&active.tool==Mark.Sticker)hint=manipulation!=null&&manipulation.twist?active.StickerStatus:Stroke.StickerHint;
+  if(HasSelection)hint="Cut selection removes "+Clock(selection.start)+" – "+Clock(selection.end)+"   ·   Esc cancels";
+  if(mode==CropMode)hint=(draft==null?"":draft.Bounds.Width+" × "+draft.Bounds.Height+"   ·   ")+"Drag a rectangle to keep   ·   Release to crop the entire video   ·   Esc cancels";
   LabelAt(g,status==""?hint:status,U(14),ClientSize.Height-U(27),ClientSize.Width-U(28),status==""?Theme.Current.Muted:Theme.Current.Text);
+ }
+ void ShadeRange(Graphics g,Interval r,Color color){
+  int x=Math.Max(X,At(Math.Max(cut.left,r.start))),end=Math.Min(X+Span,At(Math.Min(cut.right,r.end)));
+  if(end>x)Fill(g,color,x,Y+U(74),end-x,U(21));
  }
  Point Map(Point p){return new Point((int)Limit((p.X-view.X)*(double)movie.w/view.Width,0,movie.w-1),(int)Limit((p.Y-view.Y)*(double)movie.h/view.Height,0,movie.h-1));}
  void Add(){
@@ -588,13 +721,15 @@ sealed class VideoEditor:StudioWindow {
    if(Math.Min(dl,dr)<=U(9))drag=dl<dr?1:2;
    else if(e.X>At(oldStart)&&e.X<At(oldEnd))drag=3;
    else{if(!trim)SelectRow(dragRow,false);Jump(When(e.X));return;}
-   if(trim)drag+=3;anchor=When(e.X);downX=e.X;moved=false;Capture=true;return;
+   if(trim){selection=default(Interval);SelectRow(-1,false);drag+=3;}
+   anchor=When(e.X);downX=e.X;moved=false;Capture=true;return;
   }
-  if(!view.Contains(e.Location)||frame==null)return;
+  if(!canvas.Contains(e.Location)||frame==null)return;
   Stop();
   CanvasDown(Map(e.Location),ModifierKeys);
  }
  void CanvasDown(Point at,Keys keys){
+  if(mode==CropMode){BeginStroke(at);return;}
   bool modified=(keys&(Keys.Shift|Keys.Control))!=0;
   var cues=cut.Ordered.Where(VisibleNow).ToList();
   int current=selected>=0&&Low==High?cues.IndexOf(cut.cues[selected]):-1;
@@ -627,18 +762,21 @@ sealed class VideoEditor:StudioWindow {
    fraction=Limit(1-(e.Y-gripOffset)/(double)ClientSize.Height,U(213)/(double)ClientSize.Height,1-(barBottom+U(102))/(double)ClientSize.Height);
    LayoutVideo();return;
   }
-  Cursor=OnDivider(e.Y)?Cursors.SizeNS:view.Contains(e.Location)?Cursors.Cross:Cursors.Default;
+  Cursor=OnDivider(e.Y)?Cursors.SizeNS:canvas.Contains(e.Location)?Cursors.Cross:Cursors.Default;
+  if(e.Y>=Y+U(74)&&e.Y<Y+U(96)&&e.X>=X-U(6)&&e.X<=X+Span+U(6))
+   Cursor=Math.Min(Math.Abs(e.X-At(cut.left)),Math.Abs(e.X-At(cut.right)))<=U(9)?Cursors.SizeWE:Cursors.IBeam;
   if(drag==0){Jump(When(e.X));return;}
   if(drag>0){
    if(!moved){
     if(Math.Abs(e.X-downX)<Math.Max(2,U(3)))return;
-    moved=true;SaveState();
+    moved=true;if(drag!=6)SaveState();
    }
    dragX=e.X;
    if(drag==3&&zoom>1&&(dragX<=X||dragX>=X+Span))edgePan.Start();else edgePan.Stop();
    UpdateDrag(When(dragX));return;
   }
   if(draft==null||text!=null)return;
+  if(mode==CropMode)Invalidate();
   var pts=draft.points;Point q=Map(e.Location);
   if(q==pts.Last())return;
   if(mode>1&&pts.Count==2)pts[1]=q;else pts.Add(q);Invalidate(view);
@@ -651,6 +789,10 @@ sealed class VideoEditor:StudioWindow {
   if(Math.Abs(time-before)<1e-8)edgePan.Stop();
  }
  void UpdateDrag(double t){
+   if(drag==6){
+    t=Limit(t,cut.left,cut.right);
+    selection=new Interval(Math.Min(anchor,t),Math.Max(anchor,t));Jump(t);return;
+   }
    double a=oldStart,b=oldEnd;
    int type=(drag-1)%3;
    if(drag<4){
@@ -672,8 +814,9 @@ sealed class VideoEditor:StudioWindow {
    }else{
    if(type==0)a=Limit(t,0,b-MinLen);
    if(type==1)b=Limit(t,a+MinLen,movie.duration);
-   if(type==2){a=Limit(oldStart+t-anchor,0,movie.duration-(oldEnd-oldStart));b=a+(oldEnd-oldStart);}
+    double left=cut.left,right=cut.right;
     cut.left=a;cut.right=b;
+    if(cut.Length<MinLen){cut.left=left;cut.right=right;return;}
    }
    // Follow the grabbed instant, including the group's actual clamped displacement.
    double target=drag==3?a+(anchor-oldStart):type==1?Math.Max(a,b-.04):a;
@@ -691,6 +834,7 @@ sealed class VideoEditor:StudioWindow {
   }
   if(splitting){splitting=false;Capture=false;RefreshUi();return;}
   edgePan.Stop();
+  if(drag==6&&!moved)Jump(When(e.X));
   if(drag>0&&moved&&dragX!=e.X)UpdateDrag(When(e.X));
   if(drag>0&&drag<4&&moved)Follow();
   if(drag>0&&drag<4&&!moved){
@@ -699,7 +843,10 @@ sealed class VideoEditor:StudioWindow {
   }
   if(draft!=null&&text==null){
    OnMouseMove(e);var r=draft.Bounds;
-   if(mode==StickerMode||mode<=1||mode==2&&draft.points.Count>1||r.Width>1&&r.Height>1)Add();else draft=null;
+   if(mode==CropMode){
+    draft=null;
+    if(r.Width>=4&&r.Height>=4){SaveState();cut.crop=r;Choose(0);}
+   }else if(mode==StickerMode||mode<=1||mode==2&&draft.points.Count>1||r.Width>1&&r.Height>1)Add();else draft=null;
   }
   drag=-1;Capture=false;RefreshUi();
  }
@@ -717,6 +864,8 @@ sealed class VideoEditor:StudioWindow {
   if(HandleDoubleD(msg,ref key,selected>=0&&!busy&&text==null&&draft==null&&drag<0&&!splitting&&manipulation==null))return true;
   if(busy)return true;
   if(key==Keys.Escape){
+   selection=default(Interval);
+   if(mode==CropMode)Choose(0);
    EndManipulation();
    if(text!=null){text.Dispose();text=null;}
    draft=null;drag=-1;splitting=false;Capture=false;Stop();SelectRow(-1,false);return true;
@@ -738,7 +887,7 @@ sealed class VideoEditor:StudioWindow {
   if(key==(Keys.Control|Keys.C)){Stop();Export(true);return true;}
   if(key==(Keys.Control|Keys.S)){Stop();Export();return true;}
   if(key==Keys.S){modes[StickerMode].PerformClick();return true;}
-  if(key>=Keys.D1&&key<=Keys.D8){Choose(key-Keys.D1);return true;}
+  if(key>=Keys.D1&&key<=Keys.D9){Choose(key-Keys.D1);return true;}
   return base.ProcessCmdKey(ref msg,key);
  }
  async void Export(bool copyOnly=false){

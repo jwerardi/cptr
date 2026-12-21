@@ -9,7 +9,7 @@ Windows code lives in Source and Mac code in macOS/Sources. This baseline compar
 | Capture | Freeze the screenshot preview, resize selections from edges, and support keyboard mode switching. |
 | Screenshot markup | Add crop, blur, pixelation, font and text size controls, swatches, movable toolbar and tool shortcuts. |
 | Video input | Add drop support for existing videos and separate access to the last screenshot and recording. |
-| Video editing | Add clip trimming, blur, pixelation, resizable tracks, scrolling, zoom, range selection, group timing and Match longest. Align default mark duration and verify audio preservation on export. |
+| Video editing | Verify video crop, trimming and section cuts. Add blur, pixelation, resizable tracks, scrolling, zoom, range selection, group timing and Match longest. Align default mark duration and verify audio preservation on export. |
 | Appearance | Mac has all 14 palettes and System. Editor and Settings windows retain Mac controls. Verify title tint, pin, gear, selected tools and palette on macOS. |
 
 ## Export clipboard and notifications
@@ -65,6 +65,28 @@ Windows EditorCopyTests intercepted the final clipboard write and verified crop,
 ## Double D to delete
 
 In either editor, two plain D presses within 600 ms delete the selected mark or video track range in one undo step. Text editing keeps its normal key handling. Windows StudioTests exercised single and group deletion, Delete, undo, timeout, auto-repeat, intervening keys, focus, selection changes and text entry. Mac uses a window-scoped AppKit event monitor with the same timing. Swift syntax passed. Mac compilation and on-device keyboard, text and group checks remain unverified. Windows regression checks passed for synthetic recording while editing, Stop, timeline scrubbing and clipboard payloads with the system write intercepted.
+
+## Optional microphone narration — verification open
+
+Both platforms default to silent. M or the Mic button in a video overlay changes one take. Settings controls the default, including direct display shortcuts. Delayed recordings retain the choice. The recording bar indicates microphone use. A microphone must be explicitly selected in Settings. M opens setup until an input is selected. Refresh rescans inputs. The overlay shows the input name, and recordings use its saved ID without falling back to the system default. Check the resulting MP4 for an audio track when narration was requested.
+
+- Windows build passed. The compiled DirectShow picker listed two live inputs with distinct device arguments. Tests covered setup via M, previous mic-on preferences without a device, saved IDs, duplicate labels, and filtering out video inputs. Synthetic region and display recordings with editors open produced H.264 alone or H.264 with AAC as selected. Trimmed editor copy retained two seconds of each stream. Preference migration, M and click toggles, Stop across 14 appearances, and timeline tests passed. The editor preview remains silent.
+- macOS uses AVFoundation input discovery and ScreenCaptureKit device selection. Swift syntax and plist XML checks passed. This Windows host lacks the macOS SDK and runtime. Build, signing, microphone permission, capture and export still need testing there.
+- Windows FFmpeg 9.1 rejected thread_queue_size before the microphone input. Removing it fixed the reproduced startup failure. A two-second live Scarlett Solo test with generated video encoded AAC and H.264 to a discarded pipe. The synthetic editor test now preserves microphone input flags. The direct mapping passed with generated sources and CPU encoding. macOS uses native ScreenCaptureKit and already forwards recording errors.
+- Still verify end-to-end capture on both systems, NVIDIA capture on Windows, physical input on Mac, hot unplug, refresh, denied access, delayed capture, long recording sync and playback after editing.
+
+## Video crop and section cuts — Mac verification open
+
+Both editors keep crop coordinates and annotation times relative to the original. Drag a crop rectangle to keep it, drag Trim handles or use Trim start/end, and drag a red range before Cut selection. Playback skips removed ranges. Reset crop and Reset trim are independent. Undo, redo, copy and export include these edits.
+
+- Windows x64 built. StudioTests checked layouts across 14 themes and simulated cropping, both trim handles, reverse selection, cutting, undo, redo and reset. TimelineScrub passed. EditorCopyTests verified multiple cuts on silent footage, overlapping cuts with audio, a 180 × 100 crop, mark timing after the splice and removal of the test tone. FFprobe measured matching video and AAC durations of 1.5 seconds on export and 2 seconds on the separate clipboard test. The system clipboard write was intercepted. Physical playback and hardware encoding remain unverified.
+- Mac Swift syntax passed. No Apple SDK or runtime is available here. Verify crop framing, rotated footage, handles, section selection, skip playback, history, clipboard and audio sync on a Mac.
+
+## Narrated recording frame rate — Windows hardware tested
+
+The 30 ms DirectShow buffer alone still produced 8.5 fps. Windows now uses independent FFmpeg processes for video and microphone capture. Stop signals both and combines the streams without re-encoding. On a three-display system, two 1546 × 1174 GDI/NVENC region tests with the Scarlett Solo produced 27.1 and 27.5 fps versus a recent silent reference at 27.8 fps. Each had one gap above 100 ms. The second test used native sample timestamps. Audio started 38 ms after video and ended 0.52 s earlier. The temporary live clips were deleted.
+
+The Windows build, synthetic input failures, temporary track cleanup, editor copy, trim and generated video recording with editors open passed. Long-duration sync, the audio tail, other devices and single-display Desktop Duplication still need verification. macOS uses ScreenCaptureKit with the same 30 fps target and queue depth in both modes. No DirectShow code applies there. Mac build and runtime comparisons require macOS.
 
 ## Verification for each change
 

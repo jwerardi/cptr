@@ -2,6 +2,13 @@ import AppKit
 import ScreenCaptureKit
 import AVFoundation
 
+enum Microphones {
+    static var inputs: [AVCaptureDevice] {
+        AVCaptureDevice.DiscoverySession(deviceTypes: [.microphone], mediaType: .audio, position: .unspecified)
+            .devices.filter { $0.isConnected }
+    }
+}
+
 enum Files {
     static var folder: URL {
         UserDefaults.standard.url(forKey: "folder") ??
@@ -51,11 +58,25 @@ final class Session: NSObject, SCRecordingOutputDelegate, SCStreamDelegate {
     private var output: SCRecordingOutput?
     private var url: URL?
     private var finished = false
+    private var cancelled = false
+    private var narrated = false
     var started: () -> Void = {}
     var result: (Result<URL, Error>) -> Void = { _ in }
 
-    @MainActor func begin(screen: NSScreen, rect: CGRect, movie: Bool, omit: Int?) async {
+    @MainActor func begin(screen: NSScreen, rect: CGRect, movie: Bool, omit: Int?, inputID: String?) async {
         do {
+            narrated = movie && inputID != nil
+            if narrated, let id = inputID {
+                guard !id.isEmpty, Microphones.inputs.contains(where: { $0.uniqueID == id }) else {
+                    throw NSError(domain: "cptr", code: 4, userInfo: [NSLocalizedDescriptionKey:
+                        "The selected microphone is unavailable. Reconnect it or choose another input in Settings."])
+                }
+                guard await AVCaptureDevice.requestAccess(for: .audio) else {
+                    throw NSError(domain: "cptr", code: 2, userInfo: [NSLocalizedDescriptionKey:
+                        "Check your microphone and allow access in System Settings → Privacy & Security → Microphone, or retry with Mic off."])
+                }
+            }
+            guard !cancelled else { throw CancellationError() }
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
             let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
             guard let display = content.displays.first(where: { $0.displayID == number?.uint32Value }) else {
@@ -81,6 +102,15 @@ final class Session: NSObject, SCRecordingOutputDelegate, SCStreamDelegate {
             cfg.height -= cfg.height % 2
             cfg.minimumFrameInterval = CMTime(value: 1, timescale: 30)
             cfg.queueDepth = 4
+            cfg.capturesAudio = false
+            cfg.captureMicrophone = narrated
+            if narrated, let id = inputID {
+                guard Microphones.inputs.contains(where: { $0.uniqueID == id }) else {
+                    throw NSError(domain: "cptr", code: 4, userInfo: [NSLocalizedDescriptionKey:
+                        "Microphone disconnected. Choose an available input in Settings."])
+                }
+                cfg.microphoneCaptureDeviceID = id
+            }
             let recording = SCRecordingOutputConfiguration()
             let file = try Files.next("mp4")
             url = file
@@ -92,9 +122,11 @@ final class Session: NSObject, SCRecordingOutputDelegate, SCStreamDelegate {
             output = sink
             stream = capture
             try capture.addRecordingOutput(sink)
+            guard !cancelled else { throw CancellationError() }
             try await capture.startCapture()
         } catch { complete(.failure(error)) }
     }
+    func cancelStart() { cancelled = true }
     func stop() {
         guard let stream else { return }
         stream.stopCapture { [weak self] error in
@@ -112,7 +144,18 @@ final class Session: NSObject, SCRecordingOutputDelegate, SCStreamDelegate {
         DispatchQueue.main.async { if !self.finished { self.started() } }
     }
     func recordingOutputDidFinishRecording(_ recordingOutput: SCRecordingOutput) {
-        DispatchQueue.main.async { if let url = self.url { self.complete(.success(url)) } }
+        Task { @MainActor in
+            guard let url = self.url, !self.finished else { return }
+            if self.narrated {
+                let tracks = try? await AVURLAsset(url: url).loadTracks(withMediaType: .audio)
+                if tracks?.isEmpty != false {
+                    self.complete(.failure(NSError(domain: "cptr", code: 3, userInfo: [NSLocalizedDescriptionKey:
+                        "No microphone track detected. Check the recording at " + url.path])))
+                    return
+                }
+            }
+            self.complete(.success(url))
+        }
     }
     func recordingOutput(_ recordingOutput: SCRecordingOutput, didFailWithError error: Error) {
         DispatchQueue.main.async { self.stop(); self.complete(.failure(error)) }

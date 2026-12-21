@@ -15,6 +15,7 @@ cptr was created to be the best screenshot and screen recording tool of all time
 | Shift+Alt+5 | ⇧⌥5 | Record region |
 | Ctrl+Shift+Alt+4 | ⌃⇧⌥4 | Delayed screenshot |
 | Ctrl+Shift+Alt+5 | ⌃⇧⌥5 | Delayed recording |
+| M | M | Toggle microphone |
 | Shift+Alt+S / Shift+Alt+4 | ⇧⌥S / ⇧⌥4 | Stop recording |
 | Shift+Alt+EE (within 60s) | ⇧⌥EE (within 60s) | Edit last capture |
 | PP (within 5s) | PP (within 5s) | Edit last capture |

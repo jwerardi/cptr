@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Linq;
 
@@ -57,6 +57,23 @@ class RecentEditTests {
    p.DelaySeconds=5;p.KeysText[7]="Ctrl+F9";p.KeysText[8]="";p.Save();
    p=Prefs.Load();
    Check(p.DelaySeconds==5&&p.Seconds==3&&p.KeysText[7]=="Ctrl+F9"&&p.Parse()[8]==0,"independent delay and bindings");
+   Check(!p.Microphone,"silent by default");
+   var inputs=AudioInput.Parse("[in] \"Camera\" (video)\n[in] Alternative name \"@device_camera\"\n"+
+    "[in] \"USB Mic\" (audio)\n[in] Alternative name \"@device_cm_a\\wave_1\"\n"+
+    "[in] \"USB Mic\" (audio)\n[in] Alternative name \"@device_cm_a\\wave_2\"\n");
+   Check(inputs.Count==2&&inputs[0].Name!=inputs[1].Name,"audio devices only, duplicate labels");
+   Check(!AudioInput.Valid("")&&!AudioInput.Valid("default")&&!AudioInput.Valid("@device_bad\""),"no default or malformed input");
+   Check(AudioInput.Arguments(inputs[1].Id).StartsWith(" -f dshow -audio_buffer_size 30 -i "),"low-latency DirectShow input");
+   Check(AudioInput.Arguments(inputs[1].Id).Contains("\"audio=@device_cm_a\\wave_2\""),"target specific device");
+   p.Microphone=true;p.Save();
+   Check(!Prefs.Load().Microphone,"require an explicit microphone");
+   p.InputId=inputs[1].Id;p.InputName=inputs[1].Name;p.Save();
+   Check(Prefs.Load().Microphone&&Prefs.Load().InputId==p.InputId&&Prefs.Load().InputName==p.InputName,"remember microphone opt-in");
+   File.WriteAllLines(Prefs.FileName,File.ReadAllLines(Prefs.FileName).Take(17).ToArray());
+   Check(!Prefs.Load().Microphone,"old default mic opt-in needs setup");
+   var previous=File.ReadAllLines(Prefs.FileName).Take(16).ToArray();
+   File.WriteAllLines(Prefs.FileName,previous);
+   Check(!Prefs.Load().Microphone,"older settings stay silent");
    legacy[3]="Alt+Shift+Control+4";
    File.WriteAllLines(Prefs.FileName,legacy);
    p=Prefs.Load();

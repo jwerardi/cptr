@@ -121,7 +121,7 @@ import UniformTypeIdentifiers
         keys.cancelDelay = nil
         dismiss()
     }
-    private func schedule(_ mode: Action, _ screen: NSScreen, _ rect: CGRect, _ forceCopy: Bool) {
+    private func schedule(_ mode: Action, _ screen: NSScreen, _ rect: CGRect, _ forceCopy: Bool, _ microphone: Bool) {
         dismiss()
         let seconds = min(60, max(1, UserDefaults.standard.integer(forKey: "delaySeconds")))
         let p = floating(CGRect(x: screen.visibleFrame.midX - 156, y: screen.visibleFrame.maxY - 58, width: 312, height: 44))
@@ -131,14 +131,14 @@ import UniformTypeIdentifiers
         countdown = Task { @MainActor in
             for left in (1...seconds).reversed() {
                 guard !Task.isCancelled else { return }
-                let title = mode.movie ? "Recording" : "Screenshot"
+                let title = mode.movie ? (microphone ? "REC + Mic" : "Recording") : "Screenshot"
                 p.contentView = NSHostingView(rootView: DelayBar(title: title, remaining: left))
                 p.orderFrontRegardless()
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
             }
             self.keys.cancelDelay = nil
             self.countdown = nil
-            self.capture(mode, screen, rect, forceCopy)
+            self.capture(mode, screen, rect, forceCopy, microphone)
         }
     }
     func performAction(_ requested: Action, forceCopy: Bool = false) {
@@ -153,8 +153,9 @@ import UniformTypeIdentifiers
         if !CGPreflightScreenCaptureAccess() { keys.disable(); preferences(); return }
         guard let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main else { return }
         dismiss()
+        let micDefault = UserDefaults.standard.bool(forKey: "microphone") && !(UserDefaults.standard.string(forKey: "microphoneID") ?? "").isEmpty
         if action == .photoScreen || action == .movieScreen {
-            capture(action, screen, CGRect(origin: .zero, size: screen.frame.size), forceCopy)
+            capture(action, screen, CGRect(origin: .zero, size: screen.frame.size), forceCopy, action.movie && micDefault)
             return
         }
         let p = floating(screen.frame)
@@ -162,17 +163,20 @@ import UniformTypeIdentifiers
         let bar = CaptureBar(mode: action == .toolbar ? .photoArea : action,
             quick: action != .toolbar, size: screen.frame.size, cancel: p.cancel,
             settings: { [weak self] in self?.dismiss(); self?.preferences() },
-            submit: { [weak self] mode, rect in
-                if delayed { self?.schedule(mode, screen, rect, forceCopy) }
-                else { self?.capture(mode, screen, rect, forceCopy) }
+            microphone: micDefault,
+            submit: { [weak self] mode, rect, microphone in
+                if delayed { self?.schedule(mode, screen, rect, forceCopy, microphone) }
+                else { self?.capture(mode, screen, rect, forceCopy, microphone) }
             })
         p.contentView = NSHostingView(rootView: bar)
         panel = p
         p.makeKeyAndOrderFront(nil)
     }
-    func capture(_ mode: Action, _ screen: NSScreen, _ rect: CGRect, _ forceCopy: Bool) {
+    func capture(_ mode: Action, _ screen: NSScreen, _ rect: CGRect, _ forceCopy: Bool, _ microphone: Bool) {
         guard session == nil else { return }
         dismiss()
+        let inputID = microphone ? UserDefaults.standard.string(forKey: "microphoneID") : nil
+        if microphone && (inputID ?? "").isEmpty { preferences(); return }
         let job = Session()
         session = job
         recording = mode.movie
@@ -182,7 +186,7 @@ import UniformTypeIdentifiers
         if mode.movie {
             let status = RecordingStatus()
             recordingStatus = status
-            let view = NSHostingView(rootView: StopBar(status: status) { [weak self] in self?.stop() })
+            let view = NSHostingView(rootView: StopBar(status: status, microphone: microphone) { [weak self] in self?.stop() })
             let size = view.fittingSize
             let p = floating(CGRect(x: screen.visibleFrame.midX - size.width / 2,
                                     y: screen.visibleFrame.maxY - size.height - 14, width: size.width, height: size.height))
@@ -195,6 +199,7 @@ import UniformTypeIdentifiers
         }
         job.started = { [weak self] in
             guard let self else { return }
+            self.recordingStatus?.start = Date()
             self.streamStarted = true
             if self.finishing { self.session?.stop() }
         }
@@ -211,6 +216,7 @@ import UniformTypeIdentifiers
                 if forceCopy || UserDefaults.standard.bool(forKey: "copy") { Files.copy(url) }
                 SaveNotifications.shared.post(url, edited: false)
                 self.keys.armEdit()
+            case .failure(is CancellationError): break
             case .failure(let error): self.alert(error)
             }
             self.menu()
@@ -218,7 +224,7 @@ import UniformTypeIdentifiers
         }
         Task {
             try? await Task.sleep(nanoseconds: 160_000_000)
-            await job.begin(screen: screen, rect: rect, movie: mode.movie, omit: omit)
+            await job.begin(screen: screen, rect: rect, movie: mode.movie, omit: omit, inputID: inputID)
         }
     }
     @objc func stop() {
@@ -226,7 +232,7 @@ import UniformTypeIdentifiers
         finishing = true
         recordingStatus?.ended = Date()
         menu()
-        if streamStarted { session?.stop() }
+        if streamStarted { session?.stop() } else { session?.cancelStart() }
     }
     @objc func editRecent() {
         guard let url = recent else { return }

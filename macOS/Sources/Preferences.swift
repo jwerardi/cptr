@@ -1,5 +1,35 @@
 import SwiftUI
 import ServiceManagement
+import AVFoundation
+
+private struct MicrophoneSettings: View {
+    @AppStorage("microphone") private var enabled = false
+    @AppStorage("microphoneID") private var id = ""
+    @AppStorage("microphoneName") private var name = ""
+    @State private var devices: [AVCaptureDevice] = []
+    private var available: Bool { devices.contains { $0.uniqueID == id } }
+    private func refresh() {
+        devices = Microphones.inputs
+        if let device = devices.first(where: { $0.uniqueID == id }) { name = device.localizedName }
+        if id.isEmpty { enabled = false }
+    }
+    var body: some View {
+        HStack {
+            Picker("Microphone", selection: $id) {
+                Text(devices.isEmpty ? "No inputs found" : "Choose a microphone…").tag("")
+                if !id.isEmpty && !available { Text("Unavailable — " + name).tag(id) }
+                ForEach(devices, id: \.uniqueID) { device in
+                    Text(device.localizedName).tag(device.uniqueID)
+                }
+            }.onChange(of: id) { _, value in
+                name = devices.first(where: { $0.uniqueID == value })?.localizedName ?? ""
+                if value.isEmpty { enabled = false }
+            }
+            Button("Refresh") { refresh() }
+        }.onAppear { refresh() }
+        Toggle("Use microphone by default", isOn: $enabled).disabled(!available && !enabled)
+    }
+}
 
 struct Preferences: View {
     @ObservedObject var keys: Shortcuts
@@ -44,6 +74,7 @@ struct Preferences: View {
                         }
                     }
                 }
+                MicrophoneSettings()
                 Toggle("Copy screenshots and recordings to the clipboard", isOn: $autoCopy)
                 Toggle("Copy edited images and videos to the clipboard", isOn: $copyEdits)
                 Toggle("Start at login", isOn: SwiftUI.Binding<Bool>(get: { login }, set: { value in

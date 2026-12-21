@@ -14,6 +14,49 @@ using System.Threading.Tasks;
 [assembly:System.Reflection.AssemblyTitle("cptr")]
 [assembly:System.Reflection.AssemblyProduct("cptr")]
 [assembly:System.Reflection.AssemblyDescription("cptr screen capture and markup")]
+sealed class AudioInput {
+ public readonly string Id,Name;
+ public AudioInput(string id,string name){Id=id;Name=name;}
+ public override string ToString(){return Name;}
+ public static bool Valid(string id){
+  return !string.IsNullOrEmpty(id)&&id.StartsWith("@device_",StringComparison.Ordinal)&&
+   !id.EndsWith("\\")&&id.IndexOfAny(new[]{'"',':','\r','\n','\0'})<0;
+ }
+ public static string Arguments(string id){
+  if(!Valid(id))throw new InvalidOperationException("Choose a microphone in Settings first.");
+  return " -f dshow -audio_buffer_size 30 -i \"audio="+id+"\"";
+ }
+ // DirectShow provides a unique moniker immediately after each friendly name.
+ public static List<AudioInput> Parse(string output){
+  var inputs=new List<AudioInput>();
+  string name=null;
+  foreach(string line in output.Split('\n')){
+   int first=line.IndexOf('"'),last=line.LastIndexOf('"');
+   if(first<0||last<=first)continue;
+   string value=line.Substring(first+1,last-first-1);
+   if(name!=null&&line.Contains("Alternative name")&&Valid(value)&&!inputs.Any(x=>x.Id==value)){
+    int n=inputs.Count(x=>x.Name==name||x.Name.StartsWith(name+" (input "));
+    inputs.Add(new AudioInput(value,n==0?name:name+" (input "+(n+1)+")"));
+   }
+   name=line.Substring(last+1).Trim()=="(audio)"?value:null;
+  }
+  return inputs;
+ }
+ public static List<AudioInput> List(){
+  string exe=Movie.Tool("ffmpeg");
+  if(exe==null)throw new IOException("Install FFmpeg to list inputs");
+  var info=new ProcessStartInfo(exe,"-nostdin -hide_banner -list_devices true -f dshow -i dummy"){
+   UseShellExecute=false,CreateNoWindow=true,RedirectStandardError=true,StandardErrorEncoding=System.Text.Encoding.UTF8};
+  using(var process=Process.Start(info)){
+   var read=process.StandardError.ReadToEndAsync();
+   if(!process.WaitForExit(8000)){process.Kill();throw new IOException("Device scan timed out");}
+   // Listing devices exits with a nonzero status even when successful.
+   var result=Parse(read.Result);
+   if(result.Count==0&&!read.Result.Contains("audio only devices"))throw new IOException("Could not list DirectShow inputs");
+   return result;
+  }
+ }
+}
 class Prefs {
  public static string[] Names={"Show capture bar","Capture region","Capture display","Record region","Record display","Stop recording","Edit last (double-tap)","Delayed screenshot","Delayed recording"};
  public string[] KeysText={"Shift+Alt","Shift+Alt+4","","Shift+Alt+5","","Shift+Alt+S","Shift+Alt+E","Ctrl+Shift+Alt+4","Ctrl+Shift+Alt+5"};
@@ -22,6 +65,8 @@ class Prefs {
  public int Seconds=3,DelaySeconds=3;
  public bool AutoCopy=true;
  public bool CopyEdits=true;
+ public bool Microphone;
+ public string InputId="",InputName="";
  public string Appearance="cptr";
  public string Folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),"cptr");
  public static string FileName=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"cptr","settings.txt");
@@ -38,6 +83,9 @@ class Prefs {
     // A later explicit rebinding to P must survive a restart.
     if(a.Length!=12||a[11]!="Shift+Alt+P"||taken)p.KeysText[EditIndex]=a[11];
    }else if(taken)p.KeysText[EditIndex]="";
+   if(a.Length>=19&&AudioInput.Valid(a[17])){
+    p.InputId=a[17];p.InputName=a[18];p.Microphone=a[16]=="mic-on";
+   }
    if(a.Length>=16){
     p.KeysText[DelayedPhoto]=a[13];p.KeysText[DelayedVideo]=a[14];
     int delay;if(int.TryParse(a[15],out delay)&&delay>=1&&delay<=60)p.DelaySeconds=delay;
@@ -61,6 +109,7 @@ class Prefs {
   a.Add(KeysText[EditIndex]);
   a.Add("edit-binding-v2");
   a.Add(KeysText[DelayedPhoto]);a.Add(KeysText[DelayedVideo]);a.Add(DelaySeconds.ToString());
+  a.Add(Microphone?"mic-on":"mic-off");a.Add(InputId);a.Add(InputName);
   File.WriteAllLines(FileName,a);
  }
  static bool IsEditDefault(string text){
@@ -127,6 +176,103 @@ sealed class PaintGesture {
  }
 }
 
+// Separate processes keep DirectShow input scheduling out of the screen capture loop.
+sealed class CaptureSession {
+ sealed class Track : IDisposable {
+  readonly Process process;
+  public readonly Task<string> finished;
+  public double start;
+  public Track(string exe,string args){
+   process=new Process{StartInfo=new ProcessStartInfo(exe,"-hide_banner -loglevel level+info -nostats -n "+args){
+    UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardError=true}};
+   start=(DateTime.UtcNow.Ticks-621355968000000000L)/10000000.0;
+   double counter=Stopwatch.GetTimestamp()/(double)Stopwatch.Frequency;
+   process.Start();
+   finished=Task.Run(()=>{
+    string error="",line;
+    while((line=process.StandardError.ReadLine())!=null){
+     // GDI uses Unix time. DirectShow sample timestamps can use the performance
+     // counter. Only trust a clock near launch, otherwise keep the launch estimate.
+     int i=line.IndexOf(", start: ",StringComparison.Ordinal);
+     if(i>=0){
+      double stamp;
+      if(double.TryParse(line.Substring(i+9).Split(',')[0],System.Globalization.NumberStyles.Float,
+       System.Globalization.CultureInfo.InvariantCulture,out stamp)){
+       if(Math.Abs(stamp-start)<10)start=stamp;
+       else if(stamp>0&&Math.Abs(stamp-counter)<10)start+=stamp-counter;
+      }
+     }
+     if(error.Length<800&&(line.Contains("[error]")||line.Contains("[fatal]")))error+=line+"\n";
+    }
+    process.WaitForExit();
+    return process.ExitCode==0?"":error==""?"FFmpeg exited with code "+process.ExitCode:error;
+   });
+  }
+  int stopped;
+  public void Stop(){
+   if(System.Threading.Interlocked.Exchange(ref stopped,1)!=0||finished.IsCompleted)return;
+   try{process.StandardInput.WriteLine("q");process.StandardInput.Flush();}
+   catch(IOException){}catch(InvalidOperationException){}
+   Task.Delay(5000).ContinueWith(t=>{
+    if(!finished.IsCompleted)try{process.Kill();}catch(InvalidOperationException){}catch(System.ComponentModel.Win32Exception){}
+   });
+  }
+  public void Dispose(){process.Dispose();}
+ }
+ readonly Track screen,voice;
+ readonly string path,sound;
+ public bool VideoFailed{get;private set;}
+ public static string ScreenArgs(Rectangle r,string enc,bool direct){
+  if(direct)return "-filter_complex ddagrab=framerate=30:offset_x="+r.X+":offset_y="+r.Y+":video_size="+r.Width+"x"+r.Height+
+   " -an -c:v h264_nvenc -preset p3 -cq 20 -movflags +frag_keyframe+empty_moov+default_base_moof -g 60 -f mp4 ";
+  return "-f gdigrab -framerate 30 -offset_x "+r.X+" -offset_y "+r.Y+" -video_size "+r.Width+"x"+r.Height+" -i desktop"+Cptr.Options(enc);
+ }
+ public CaptureSession(string exe,string output,string videoArgs,string micArgs){
+  path=output;
+  sound=Path.Combine(Path.GetDirectoryName(path),".cptr-"+Guid.NewGuid().ToString("N")+".m4a");
+  screen=new Track(exe,videoArgs+"\""+path+"\"");
+  try{
+   if(micArgs!=null)voice=new Track(exe,micArgs+" -vn -af aresample=async=100 -c:a aac -aac_coder fast -ac 1 -ar 48000 -b:a 128k \""+sound+"\"");
+  }catch{
+   screen.Stop();screen.finished.ContinueWith(t=>screen.Dispose());throw;
+  }
+ }
+ public void Stop(){
+  screen.Stop();
+  if(voice!=null)voice.Stop();
+ }
+ public async Task<string> Finish(){
+  bool keepSound=false;
+  try{
+   if(voice!=null){
+    // Never leave a microphone running after video failure (or vice versa).
+    await Task.WhenAny(screen.finished,voice.finished).ConfigureAwait(false);
+    Stop();
+   }
+   string videoError=await screen.finished.ConfigureAwait(false);
+   string audioError=voice==null?"":await voice.finished.ConfigureAwait(false);
+   VideoFailed=videoError!=""||!File.Exists(path)||new FileInfo(path).Length<1000;
+   if(audioError!=""&&!VideoFailed)return audioError;
+   if(VideoFailed){
+    if(videoError==""&&audioError!=""){VideoFailed=false;return audioError;}
+    return videoError==""?"No usable video frames were captured.":videoError;
+   }
+   if(voice!=null){
+    if(!File.Exists(sound)||!Movie.HasAudio(sound))return "The microphone returned no audio.";
+    try{Movie.AttachVoice(path,sound,voice.start-screen.start);}
+    catch(Exception ex){keepSound=true;return ex.Message+"\nSeparate microphone track: "+sound;}
+   }
+   return "";
+  }finally{
+   screen.Dispose();
+   if(voice!=null){
+    voice.Dispose();
+    if(!keepSound)try{File.Delete(sound);}catch(IOException){}catch(UnauthorizedAccessException){}
+   }
+  }
+ }
+}
+
 class Cptr : Form {
  [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr value);
  [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr h,int id,int mods,int key);
@@ -178,7 +324,7 @@ class Cptr : Form {
  NotifyIcon tray=new NotifyIcon();
  string notificationPath;
  Icon normal=Logo(false),red=Logo(true);
- Overlay overlay; Form settings; Process recorder; RecordingBar stop;
+ Overlay overlay; Form settings; CaptureSession recorder; RecordingBar stop;
  ToolStripMenuItem end;
  public Cptr(){
   Theme.Current=Theme.Find(prefs.Appearance);
@@ -413,12 +559,12 @@ class Cptr : Form {
   var old=countdown;countdown=null;
   if(old!=null)old.Close();
  }
- void ScheduleCapture(Rectangle area,bool video,Bitmap unused){
+ void ScheduleCapture(Rectangle area,bool video,bool microphone){
   countdown=new Countdown(area,video,prefs.DelaySeconds,()=>{
    CancelDelay();
    Overlay.DwmFlush();
-   if(!quitting&&recorder==null)CaptureArea(area,video,null);
-  });
+   if(!quitting&&recorder==null)CaptureArea(area,video,null,microphone);
+  },microphone);
   countdown.Show();
  }
  void Run(int id){
@@ -427,10 +573,18 @@ class Cptr : Form {
   if(recorder!=null||loading)return;
   if(overlay!=null){overlay.Close();if(id==0)return;}
   Rectangle bounds=Screen.FromPoint(Cursor.Position).Bounds;
-  if(id==2||id==4){CaptureArea(bounds,id==4,null);return;}
+  if(id==2||id==4){CaptureArea(bounds,id==4,null,id==4&&prefs.Microphone);return;}
   bool delayed=id==Prefs.DelayedPhoto||id==Prefs.DelayedVideo;
   if(delayed)id=id==Prefs.DelayedPhoto?1:3;
-  try{overlay=new Overlay(bounds,id,delayed?(Action<Rectangle,bool,Bitmap>)ScheduleCapture:CaptureArea,()=>BeginInvoke((Action)Settings),null,delayed);}catch(Exception ex){Error(ex.Message);return;}
+  try{
+   Overlay panel=null;
+   panel=new Overlay(bounds,id,(area,video,image)=>{
+    bool mic=video&&panel.Microphone;
+    if(delayed)ScheduleCapture(area,video,mic);
+    else CaptureArea(area,video,image,mic);
+   },()=>BeginInvoke((Action)Settings),null,delayed);
+   panel.InputName=prefs.InputName;panel.Microphone=prefs.Microphone;overlay=panel;
+  }catch(Exception ex){Error(ex.Message);return;}
   overlay.FormClosed+=(s,e)=>overlay=null;
   overlay.Show();ShowWindow(overlay.Handle,5);SetForegroundWindow(overlay.Handle);overlay.Activate();
  }
@@ -478,11 +632,11 @@ class Cptr : Form {
   try{Process.Start("explorer.exe",RevealArguments(notificationPath));}
   catch(Exception ex){Error(ex.Message);}
  }
- void CaptureArea(Rectangle r,bool video,Bitmap snapshot){
+ void CaptureArea(Rectangle r,bool video,Bitmap snapshot,bool microphone){
   try{
    Directory.CreateDirectory(prefs.Folder);
    string path=Path.Combine(prefs.Folder,(video?"Recording ":"Screenshot ")+DateTime.Now.ToString("yyyy-MM-dd HH.mm.ss.fff")+(video?".mp4":".png"));
-   if(video){if(VideoReady())Record(r,path,true);return;}
+   if(video){if(VideoReady())Record(r,path,true,microphone?prefs.InputId:null,prefs.InputName);return;}
    var b=snapshot??Grab(r);
    var gesture=new PaintGesture(inputClock.ElapsedMilliseconds,()=>BeginInvoke((Action)(()=>OpenEditor(path))));
    paint=gesture;
@@ -508,31 +662,32 @@ class Cptr : Form {
   }
   return "libx264";
  }
+
  public static string Options(string enc){
   return " -an -vf pad=ceil(iw/2)*2:ceil(ih/2)*2 -pix_fmt yuv420p -c:v "+enc+
    (enc=="libx264"?" -preset ultrafast -crf 19 -threads 4":" -preset p3 -cq 20")+" -movflags +frag_keyframe+empty_moov+default_base_moof -g 60 -f mp4 ";
  }
- void Record(Rectangle r,string path,bool gpu){
+ void Record(Rectangle r,string path,bool gpu,string inputId,string inputName){
+  bool microphone=inputId!=null;
+  string audio=microphone?AudioInput.Arguments(inputId):null;
   string enc="libx264";if(gpu)try{enc=Encoder();}catch{}
   string exe=Movie.Tool("ffmpeg");
   if(exe==null)throw new Exception("FFmpeg is missing. Please try again.");
   bool direct=enc=="h264_nvenc" && Screen.AllScreens.Length==1 && (r.Width%2+r.Height%2)==0;
-  string args="-hide_banner -loglevel error -nostats -n -f gdigrab -framerate 30 -offset_x "+r.X+" -offset_y "+r.Y+" -video_size "+r.Width+"x"+r.Height+" -i desktop"+Options(enc)+"\""+path+"\"";
-  if(direct)args="-hide_banner -loglevel error -nostats -n -filter_complex ddagrab=framerate=30:offset_x="+r.X+":offset_y="+r.Y+":video_size="+r.Width+"x"+r.Height+" -an -c:v h264_nvenc -preset p3 -cq 20 -movflags +frag_keyframe+empty_moov+default_base_moof -g 60 -f mp4 \""+path+"\"";
-  var p=new Process{StartInfo=new ProcessStartInfo(exe,args){UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardError=true}};
-  p.Start();recorder=p;stopping=false;recordingPath=path;recordGesture=null;
+  var session=new CaptureSession(exe,path,CaptureSession.ScreenArgs(r,enc,direct),audio);
+  recorder=session;stopping=false;recordingPath=path;recordGesture=null;
   tray.Icon=red;tray.Text="cptr  |  Click to stop recording";end.Visible=true;
-  Task.Run(()=>{
-   string error="",line;
-   while((line=p.StandardError.ReadLine())!=null)if(error.Length<700)error+=line+"\n";
-   p.WaitForExit();return error;
-  }).ContinueWith(t=>{
-   bool failed=t.IsFaulted||p.ExitCode!=0||!File.Exists(path)||new FileInfo(path).Length<1000;
-   p.Dispose();recorder=null;tray.Icon=normal;end.Visible=false;tray.Text="cptr  |  Screen capture";
+  Task.Run(()=>session.Finish()).ContinueWith(t=>{
+   bool failed=t.IsFaulted||t.Result!="";recorder=null;tray.Icon=normal;end.Visible=false;tray.Text="cptr  |  Screen capture";
    if(stop!=null){stop.Close();stop=null;}
-   if(failed&&enc!="libx264"&&!stopping&&(!File.Exists(path)||new FileInfo(path).Length<1000)){
-    try{Record(r,Path.ChangeExtension(path,"cpu.mp4"),false);return;}catch(Exception ex){Error(ex.Message);}
-   }else if(failed){if(recordGesture!=null)recordGesture.Cancel();Error("Recording failed or stopped too soon.\n"+(t.IsFaulted?t.Exception.GetBaseException().Message:t.Result));}
+   if(failed&&session.VideoFailed&&enc!="libx264"&&!stopping&&(!File.Exists(path)||new FileInfo(path).Length<1000)){
+    try{Record(r,Path.ChangeExtension(path,"cpu.mp4"),false,inputId,inputName);return;}catch(Exception ex){Error(ex.Message);}
+   }else if(failed){if(recordGesture!=null)recordGesture.Cancel();if(microphone){
+     string detail=t.IsFaulted?t.Exception.GetBaseException().Message:t.Result;
+     detail=detail.Replace(inputId,inputName).Trim();
+     if(detail.Length==0)detail="No usable recording was produced. Check the selected input and microphone access, or retry with Mic off.";
+     Error("Recording failed with "+inputName+".\n\n"+detail+(File.Exists(path)?"\n\nCheck the file at "+path:""));
+    }else Error("Recording failed or stopped too soon.\n"+(t.IsFaulted?t.Exception.GetBaseException().Message:t.Result));}
    else{
     lastMovie=path;
     recentEdit.Saved(inputClock.ElapsedMilliseconds,()=>BeginInvoke((Action)(()=>OpenVideo(path))));
@@ -545,7 +700,7 @@ class Cptr : Form {
    recordGesture=null;
    if(quitting)Quit();
   },TaskScheduler.FromCurrentSynchronizationContext());
-  stop=new RecordingBar(r,Stop);
+  stop=new RecordingBar(r,Stop,microphone);
   stop.FormClosing+=(s,e)=>{if(recorder!=null&&e.CloseReason==CloseReason.UserClosing){e.Cancel=true;Stop();}};
   SetWindowDisplayAffinity(stop.Handle,17);
   stop.Show();ShowWindow(stop.Handle,8);
@@ -555,7 +710,7 @@ class Cptr : Form {
   stopping=true;if(stop!=null)stop.Saving();
   string file=recordingPath;
   paint=recordGesture=new PaintGesture(inputClock.ElapsedMilliseconds,()=>BeginInvoke((Action)(()=>OpenVideo(file))));
-  try{recorder.StandardInput.WriteLine("q");recorder.StandardInput.Flush();}catch(IOException){}
+  recorder.Stop();
  }
  const string RunPath=@"Software\Microsoft\Windows\CurrentVersion\Run";
  void Appearance(Theme t){
@@ -620,15 +775,50 @@ class Cptr : Form {
   login.Width=226;
   var autoCopy=new CheckBox{Text="Copy captures to clipboard",Bounds=new Rectangle(252,434,245,26),Checked=prefs.AutoCopy};
   var copyEdits=new CheckBox{Text="Copy edited images and videos to clipboard",Bounds=new Rectangle(24,465,465,26),Checked=prefs.CopyEdits};
-  f.Controls.AddRange(new Control[]{autoCopy,copyEdits});
+  var mic=new CheckBox{Text="Use microphone by default",Bounds=new Rectangle(24,535,460,26),Checked=prefs.Microphone};
+  f.Controls.AddRange(new Control[]{autoCopy,copyEdits,mic});
   var save=new Button{Text="Save",Bounds=new Rectangle(375,479,110,36),BackColor=Color.Teal,ForeColor=Color.White,FlatStyle=FlatStyle.Flat};
   var reset=new Button{Text="Restore defaults",Bounds=new Rectangle(24,479,145,36)};
   var cancel=new Button{Text="Cancel",Bounds=new Rectangle(260,479,105,36)};
   autoCopy.Top+=39;copyEdits.Top+=39;
   foreach(Control c in f.Controls)c.Top+=52;
-  f.ClientSize=new Size(510,657);
-  foreach(var b in new[]{save,reset,cancel})b.Top+=122;
+  f.ClientSize=new Size(510,721);
+  foreach(var b in new[]{save,reset,cancel})b.Top+=186;
   login.Top+=91;
+  label("Microphone",24,623,100);
+  var inputs=new ComboBox{AccessibleName="Microphone input",DropDownStyle=ComboBoxStyle.DropDownList,
+   Bounds=new Rectangle(125,619,270,28),DropDownWidth=420,Enabled=false};
+  var refresh=new Button{Text="Refresh",Bounds=new Rectangle(400,617,85,32)};
+  f.Controls.AddRange(new Control[]{inputs,refresh});
+  string inputId=prefs.InputId,inputName=prefs.InputName;
+  mic.Enabled=false;
+  inputs.SelectionChangeCommitted+=(s,e)=>{
+   var device=inputs.SelectedItem as AudioInput;
+   inputId=device==null?"":device.Id;inputName=device==null?"":device.Name;
+   mic.Enabled=device!=null;
+   if(device==null)mic.Checked=false;
+  };
+  Action scan=async ()=>{
+   refresh.Enabled=inputs.Enabled=false;
+   inputs.Items.Clear();inputs.Items.Add("Looking for inputs…");inputs.SelectedIndex=0;
+   List<AudioInput> devices;
+   string empty="No inputs found";
+   try{devices=await Task.Run(()=>AudioInput.List());}
+   catch(Exception ex){devices=new List<AudioInput>();empty=ex is IOException?ex.Message:"Cannot list inputs";}
+   if(f.IsDisposed||f.Disposing)return;
+   inputs.Items.Clear();
+   inputs.Items.Add(devices.Count==0?empty:"Choose a microphone…");
+   inputs.Items.AddRange(devices.ToArray());
+   var selected=devices.FirstOrDefault(x=>x.Id==inputId);
+   if(selected!=null){inputs.SelectedItem=selected;inputName=selected.Name;}
+   else if(inputId!=""){
+    inputs.Items.Add("Unavailable — "+inputName);inputs.SelectedIndex=inputs.Items.Count-1;
+   }else inputs.SelectedIndex=0;
+   mic.Enabled=selected!=null||mic.Checked;
+   refresh.Enabled=inputs.Enabled=true;
+  };
+  refresh.Click+=(s,e)=>scan();
+  f.Shown+=(s,e)=>scan();
   label("Appearance",24,22,155);
   var appearance=new ComboBox{AccessibleName="Appearance",DropDownStyle=ComboBoxStyle.DropDownList,DrawMode=DrawMode.OwnerDrawFixed,ItemHeight=28,Bounds=new Rectangle(196,15,289,34),IntegralHeight=true,MaxDropDownItems=9};
   appearance.Items.AddRange(Theme.All);appearance.DrawItem+=Theme.DrawChoice;
@@ -637,12 +827,14 @@ class Cptr : Form {
   appearance.SelectedIndexChanged+=(s,e)=>Appearance((Theme)appearance.SelectedItem);
   reset.Click+=(s,e)=>appearance.SelectedIndex=0;
   cancel.Click+=(s,e)=>f.Close();
-  reset.Click+=(s,e)=>{var d=new Prefs();for(int i=0;i<boxes.Length;i++)boxes[i].Text=d.KeysText[i];sec.Value=d.Seconds;delay.Value=d.DelaySeconds;folder.Text=d.Folder;autoCopy.Checked=d.AutoCopy;copyEdits.Checked=d.CopyEdits;};
+  reset.Click+=(s,e)=>{var d=new Prefs();for(int i=0;i<boxes.Length;i++)boxes[i].Text=d.KeysText[i];sec.Value=d.Seconds;delay.Value=d.DelaySeconds;folder.Text=d.Folder;autoCopy.Checked=d.AutoCopy;copyEdits.Checked=d.CopyEdits;mic.Checked=d.Microphone;inputId=inputName="";mic.Enabled=false;inputs.SelectedIndex=0;};
   save.Click+=(s,e)=>{
    try{
     var p=new Prefs{Folder=Path.GetFullPath(folder.Text.Trim()),Seconds=(int)sec.Value,DelaySeconds=(int)delay.Value};
     p.AutoCopy=autoCopy.Checked;
     p.CopyEdits=copyEdits.Checked;
+    p.InputId=inputId;p.InputName=inputName;
+    p.Microphone=mic.Checked&&AudioInput.Valid(inputId);
     p.Appearance=((Theme)appearance.SelectedItem).Name;
     if(!Path.IsPathRooted(folder.Text.Trim()))throw new Exception("Choose an absolute folder path.");
     for(int i=0;i<boxes.Length;i++)p.KeysText[i]=boxes[i].Text.Trim();
@@ -717,7 +909,7 @@ class Countdown:FloatingBar {
  protected override CreateParams CreateParams{
   get{var cp=base.CreateParams;cp.ExStyle|=0x08080020;return cp;} // nonactivating, layered, click-through
  }
- public Countdown(Rectangle capture,bool video,int seconds,Action finish):base(capture,334,48){
+ public Countdown(Rectangle capture,bool video,int seconds,Action finish,bool microphone=false):base(capture,334,48){
   Opacity=.99;Location=new Point(area.Left+(area.Width-Width)/2,area.Top+U(12));
   ApplyTheme();
   var clock=Stopwatch.StartNew();
@@ -727,7 +919,7 @@ class Countdown:FloatingBar {
    if(left<=0){tick.Stop();finish();return;}
    if(left==previous)return;
    previous=left;
-   Text=(video?"Recording":"Screenshot")+" in "+left+"s";
+   Text=(video?(microphone?"REC + Mic":"Recording"):"Screenshot")+" in "+left+"s";
    Invalidate();
   };
   tick.Tick+=(s,e)=>update();update();tick.Start();
@@ -755,14 +947,16 @@ class RecordingBar:FloatingBar {
  readonly Button button=new Button();
  Point grab;
  bool saving;
- public RecordingBar(Rectangle capture,Action stop):base(capture,334,62){
+ readonly bool microphone;
+ public RecordingBar(Rectangle capture,Action stop,bool microphone=false):base(capture,microphone?394:334,62){
+  this.microphone=microphone;
   Cursor=Cursors.SizeAll;
   int x=area.Left+(area.Width-Width)/2,y=area.Bottom-Height-U(24);
   Location=new Point(x,y);
   foreach(var point in new[]{Location,new Point(x,area.Top+U(16)),new Point(area.Left+U(12),y),new Point(area.Right-Width-U(12),y)}){
    if(!capture.IntersectsWith(new Rectangle(point,Size))){Location=point;break;}
   }
-  button.Bounds=new Rectangle(U(210),U(9),U(114),U(44));
+  button.Bounds=new Rectangle(U(microphone?270:210),U(9),U(114),U(44));
   button.Text="Stop";button.AccessibleName="Stop recording";button.Cursor=Cursors.Hand;
   button.Click+=(s,e)=>stop();Controls.Add(button);
   MouseDown+=(s,e)=>{if(e.Button==MouseButtons.Left){grab=e.Location;Capture=true;}};
@@ -817,6 +1011,7 @@ class RecordingBar:FloatingBar {
   var span=elapsed.Elapsed;
   string time=String.Format("{0:00}:{1:00}:{2:00}",(int)span.TotalHours,span.Minutes,span.Seconds);
   LabelText(g,time,clock,Ink,17);
+  if(microphone&&!saving)LabelText(g,"MIC",new Rectangle(U(207),0,U(58),Height),Ink,15);
  }
 }
 
@@ -825,7 +1020,14 @@ class Overlay:Form {
  Rectangle screen,old,bar; protected Rectangle box;
  Point anchor;
  int mode,drag,hover=-1;
- bool quick,delayed;
+ bool quick,delayed,mHeld;
+ public bool Microphone;
+ public string InputName="";
+ void ToggleMic(){
+  if(string.IsNullOrEmpty(InputName)){Close();settings();return;}
+  Microphone=!Microphone;Invalidate();
+ }
+ Rectangle MicButton{get{return new Rectangle(Width/2+U(118),bar.Y-U(44),U(116),U(34));}}
  Bitmap backdrop;
  Action<Rectangle,bool,Bitmap> capture;
  Action settings;
@@ -892,6 +1094,19 @@ class Overlay:Form {
   var hint=new Rectangle((Width-U(360))/2,bar.Y-U(44),U(360),U(34));
   string title=quick?"Drag to "+(mode==1?"capture":"record")+" a region   ·   Esc to cancel":hover>=0&&hover<6?labels[hover]:labels[mode]+"    ·    Enter to "+(mode>2?"record":"capture");
   var current=Theme.Current;
+  if(mode>2){
+   hint.X-=U(64);
+   if(Microphone&&drag==0){
+    var source=new Rectangle(hint.X,hint.Y-U(34),U(478),U(30));
+    Round(g,ink,source,U(8));
+    Caption(g,InputName,source,current.Text);
+   }
+   var mic=MicButton;
+   Color fill=Microphone?current.Accent:current.Button;
+   if(current.XP)Theme.Luna(g,mic,Microphone?fill:Color.Empty,hover==8,Microphone);
+   else Round(g,hover==8?Theme.Mix(fill,current.Text,10):fill,mic,U(10));
+   Caption(g,string.IsNullOrEmpty(InputName)?"Set mic  ·  M":Microphone?"Mic on  ·  M":"Mic off  ·  M",mic,Microphone?current.OnAccent:current.Text);
+  }
   if(current.XP)Theme.Luna(g,hint,current.Title,false,false);
   else Round(g,current.Retro?current.Title:ink,hint,U(12));
   Caption(g,title,hint,current.Retro||current.XP?current.TitleText:current.Text);
@@ -936,12 +1151,21 @@ class Overlay:Form {
   Bitmap shot=delayed||mode>2?null:backdrop.Clone(r,PixelFormat.Format32bppRgb);r.Offset(screen.Location);Hide();DwmFlush();Close();capture(r,mode>2,shot);
  }
  protected override void OnKeyDown(KeyEventArgs e){
-  if(e.KeyCode==Keys.F2){Close();settings();}
+  if(e.KeyData==Keys.M&&mode>2){
+   if(!mHeld&&drag==0)ToggleMic();
+   mHeld=true;e.Handled=true;
+  }
+  else if(e.KeyCode==Keys.F2){Close();settings();}
   else if(e.KeyCode==Keys.Escape)Close();
   else if(e.KeyCode==Keys.Enter)Commit();
   else if(e.KeyCode>=Keys.D1&&e.KeyCode<=Keys.D4){mode=e.KeyValue-48;quick=false;Invalidate();}
  }
+ protected override void OnKeyUp(KeyEventArgs e){
+  if(e.KeyCode==Keys.M)mHeld=false;
+  base.OnKeyUp(e);
+ }
  int Hit(Point pt){
+  if(mode>2&&MicButton.Contains(pt))return 8;
   if(quick||!bar.Contains(pt))return -1;
   for(int i=0;i<7;i++)if(cells[i].Contains(pt))return i;
   return 7;
@@ -956,7 +1180,8 @@ class Overlay:Form {
  protected override void OnMouseDown(MouseEventArgs e){
   if(e.Button==MouseButtons.Right){Close();return;}
   int h=Hit(e.Location);
-  if(h==0)Close();
+  if(h==8)ToggleMic();
+  else if(h==0)Close();
   else if(h==5){Close();settings();}
   else if(h==6)Commit();
   else if(h>=1&&h<=4){mode=h;Invalidate();}

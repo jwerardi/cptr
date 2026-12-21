@@ -17,10 +17,24 @@ struct CaptureBar: View {
     let size: CGSize
     let cancel: () -> Void
     let settings: () -> Void
-    let submit: (Action, CGRect) -> Void
+    @AppStorage("microphoneID") private var inputID = ""
+    @AppStorage("microphoneName") private var inputName = ""
+    @State var microphone: Bool
+    let submit: (Action, CGRect, Bool) -> Void
     @State private var selection = CGRect.zero
     @State private var original: CGRect?
     @State private var moving = false
+
+    private var micButton: some View {
+        Button {
+            if inputID.isEmpty { settings() } else { microphone.toggle() }
+        } label: {
+            Label(inputID.isEmpty ? "Set mic · M" : microphone ? "Mic on · M" : "Mic off · M", systemImage: microphone ? "mic.fill" : "mic.slash")
+                .font(.headline).padding(9)
+                .foregroundStyle(microphone ? OverlayTheme(appearance).onAccent : OverlayTheme(appearance).text)
+                .background(microphone ? OverlayTheme(appearance).accent : Color.clear, in: RoundedRectangle(cornerRadius: 4))
+        }.buttonStyle(.plain).keyboardShortcut("m", modifiers: [])
+    }
 
     var body: some View {
         let theme = OverlayTheme(appearance)
@@ -56,10 +70,17 @@ struct CaptureBar: View {
                 original = nil
                 if quick && valid { commit() }
             })
+            if mode.movie && microphone && original == nil {
+                Text(inputName).lineLimit(1).foregroundStyle(theme.text).padding(8)
+                    .background(theme.background).padding(.bottom, quick ? 110 : 94).allowsHitTesting(false)
+            }
             if quick {
                 if original == nil {
-                    Text("Drag to \(mode.movie ? "record" : "capture") a region    ·    Esc to cancel")
-                        .foregroundStyle(theme.text).padding(12).background(theme.background).padding(.bottom, 60).allowsHitTesting(false)
+                    HStack {
+                        Text("Drag to \(mode.movie ? "record" : "capture") a region    ·    Esc to cancel")
+                            .foregroundStyle(theme.text).padding(12).allowsHitTesting(false)
+                        if mode.movie { micButton }
+                    }.padding(.trailing, 4).background(theme.background).padding(.bottom, 60)
                 }
             } else {
                 HStack(spacing: 9) {
@@ -74,6 +95,7 @@ struct CaptureBar: View {
                         }.help(item.name)
                     }
                     Divider()
+                    if mode.movie { micButton }
                     Button(action: settings) { Image(systemName: "gearshape") }.help("Settings")
                     Button(action: commit) {
                         Label(mode.movie ? "Record" : "Capture", systemImage: mode.movie ? "record.circle" : "camera")
@@ -90,18 +112,19 @@ struct CaptureBar: View {
     }
     var valid: Bool { !mode.region || (selection.width >= 4 && selection.height >= 4) }
     func commit() {
-        if valid { submit(mode, mode.region ? selection : CGRect(origin: .zero, size: size)) }
+        if valid { submit(mode, mode.region ? selection : CGRect(origin: .zero, size: size), mode.movie && microphone) }
     }
 }
 
 final class RecordingStatus: ObservableObject {
-    let start = Date()
+    @Published var start: Date?
     @Published var ended: Date?
 }
 
 struct StopBar: View {
     @AppStorage("overlayAppearance") private var appearance = "System"
     @ObservedObject var status: RecordingStatus
+    let microphone: Bool
     let stop: () -> Void
     var body: some View {
         let theme = OverlayTheme(appearance)
@@ -110,11 +133,15 @@ struct StopBar: View {
             Label(saving ? "END" : "REC", systemImage: saving ? "checkmark" : "record.circle.fill")
                 .foregroundStyle(theme.badgeText).frame(width: 76, height: 40)
                 .background(theme.badge, in: RoundedRectangle(cornerRadius: theme.radius/2))
-            TimelineView(.periodic(from: status.start, by: 1)) { tick in
-                let seconds = max(0, Int((status.ended ?? tick.date).timeIntervalSince(status.start)))
-                Text(String(format: "%02d:%02d:%02d", seconds/3600, seconds/60%60, seconds%60))
+            TimelineView(.periodic(from: status.start ?? Date(), by: 1)) { tick in
+                let seconds = max(0, Int((status.ended ?? tick.date).timeIntervalSince(status.start ?? tick.date)))
+                Text(status.start == nil ? "Starting…" : String(format: "%02d:%02d:%02d", seconds/3600, seconds/60%60, seconds%60))
                     .monospacedDigit().frame(width: 96, height: 40).foregroundStyle(theme.text)
                     .overlay { if theme.retro { Bevel(inset: true) } }
+            }
+            if microphone {
+                Image(systemName: saving ? "mic.slash" : "mic.fill")
+                    .foregroundStyle(theme.text).accessibilityLabel(saving ? "Microphone off" : "Microphone on")
             }
             Button(action: stop) {
                 Label(saving ? "Saving…" : "Stop", systemImage: saving ? "hourglass" : "stop.fill")
